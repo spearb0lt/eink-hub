@@ -31,6 +31,17 @@ class Place(val name: String, val region: String, val lat: Double, val lon: Doub
     }
 }
 
+class BoardStyle(
+    val align: Int, val details: Boolean, val hourly: Boolean, val daily: Boolean,
+    val clock24: Boolean, val dark: Boolean,
+) {
+    /** Clock times like sunrise. */
+    val hm get() = if (clock24) "HH:mm" else "h:mm a"
+
+    /** Hour labels in the hourly forecast. */
+    val hourLabel get() = if (clock24) "HH:mm" else "h a"
+}
+
 class Hour(val time: Long, val temp: Double, val pop: Int, val code: Int, val isDay: Boolean)
 
 class DayW(
@@ -94,6 +105,30 @@ object WeatherStore {
         val list = saved(ctx).filterNot { it.same(p) }
         prefs(ctx).edit().putString("saved", JSONArray().apply { list.forEach { put(it.toJson()) } }.toString()).apply()
     }
+
+    const val ALIGN_LEFT = 0
+    const val ALIGN_CENTER = 1
+    const val ALIGN_RIGHT = 2
+
+    /** How the board (Weather tab, desk mode, sleep screen) looks. */
+    fun style(ctx: Context): BoardStyle {
+        val p = prefs(ctx)
+        return BoardStyle(
+            align = p.getInt("align", ALIGN_CENTER),
+            details = p.getBoolean("show_details", true),
+            hourly = p.getBoolean("show_hourly", true),
+            daily = p.getBoolean("show_daily", true),
+            clock24 = p.getBoolean("clock24", true),
+            dark = p.getBoolean("dark", false),
+        )
+    }
+
+    /**
+     * Automatic refresh (on open, on reconnect, every 30 min on screen, hourly job). Off = only the
+     * Refresh button fetches. Either way the app never switches Wi-Fi on; it only uses a network
+     * that is already connected.
+     */
+    fun autoRefresh(ctx: Context) = prefs(ctx).getBoolean("auto", true)
 
     fun days(ctx: Context) = prefs(ctx).getInt("days", 7)
     fun hours(ctx: Context) = prefs(ctx).getInt("hours", 12)

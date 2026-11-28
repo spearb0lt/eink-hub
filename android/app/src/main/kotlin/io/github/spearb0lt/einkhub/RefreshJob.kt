@@ -16,7 +16,7 @@ class RefreshJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
             val ok = Sync.run(applicationContext)
-            val wok = if (WeatherSync.isStale(applicationContext, 45 * 60 * 1000L)) WeatherSync.run(applicationContext) else true
+            val wok = if (WeatherStore.autoRefresh(applicationContext) && WeatherSync.isStale(applicationContext, 45 * 60 * 1000L)) WeatherSync.run(applicationContext) else true
             jobFinished(params, ok == false || wok == false) // retry later with backoff only on a real failure
         }.start()
         return true

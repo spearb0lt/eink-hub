@@ -35,6 +35,13 @@ The **Weather** tab gets its data directly from [Open-Meteo](https://open-meteo.
 - **What it shows:** current conditions, today's high/low, sunrise and sunset, an hourly forecast (6/12/24/48 hours) and a daily forecast (3/5/7/10/14 days). Units can be °C with km/h or °F with mph. Icons are drawn as plain black shapes.
 - **When it refreshes:** when you open the app, when Wi-Fi reconnects, every 30 minutes while it's on screen, on **Refresh**, and from the hourly background job. It skips the fetch if the saved copy is less than 15 minutes old (45 minutes for the job).
 - **Offline:** you always see the last fetch, with how old it is. Each fetch saves 16 days and 72 hours, so past hours drop off but the forecast keeps going for days without Wi-Fi.
+- **Look (app 1.3):**
+  - Place the big temperature on the left, in the centre (default) or on the right.
+  - Show or hide the Details, Hourly and Daily sections on the sleep screen and in desk mode. Hiding one leaves room for more forecast days.
+  - Choose a 24-hour or 12-hour clock.
+  - Choose a light or dark board.
+  - Details appear as captioned cells: feels like, humidity, wind, UV, high, low, sunrise, sunset.
+- **Updates:** *Automatic*, or *Only on Refresh*. The app never switches Wi-Fi on; it only uses a connection that's already up. A **Wi-Fi settings** button opens Android's Wi-Fi panel.
 - **Desk mode:** a full-screen clock and weather board. By default the reader sleeps on its normal timeout. You can set **Keep awake** to *while charging* or *always*.
 - **Sleep screen:** after each fetch the app redraws `Pictures/00-eink-weather.png` at screen size.
   - Select that picture **once** in BOOX *Wallpaper Settings › Lock-screen Screensaver*.

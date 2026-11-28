@@ -7,6 +7,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -135,28 +137,72 @@ class IconView(ctx: Context, private val code: Int, private val isDay: Boolean, 
 /**
  * The full-page weather board. Desk mode draws it live (with a clock); the sleep-screen image is
  * the same board rendered once into a bitmap. Laid out for 758 px wide and scaled to the canvas.
+ * [BoardStyle] picks the alignment of the big temperature, which sections show, the clock format
+ * and light/dark (dark is applied by the caller by inverting the finished drawing).
  */
 object Board {
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
     private val line = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
+    private const val LABEL_GREY = 0xFF4A4A4A.toInt()
 
-    private fun t(c: Canvas, s: String, x: Float, y: Float, size: Float, bold: Boolean = false, align: Paint.Align = Paint.Align.LEFT, serif: Boolean = false, maxW: Float = 0f) {
+    /** Inverts a finished drawing: black on white becomes white on black. */
+    val invert = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+        -1f, 0f, 0f, 0f, 255f,
+        0f, -1f, 0f, 0f, 255f,
+        0f, 0f, -1f, 0f, 255f,
+        0f, 0f, 0f, 1f, 0f,
+    )))
+
+    private fun font(size: Float, bold: Boolean, serif: Boolean) {
         text.textSize = size
         text.typeface = Typeface.create(if (serif) Typeface.SERIF else Typeface.SANS_SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
+    }
+
+    private fun width(s: String, size: Float, bold: Boolean = false, serif: Boolean = false): Float {
+        font(size, bold, serif)
+        text.letterSpacing = 0f
+        return text.measureText(s)
+    }
+
+    private fun t(
+        c: Canvas, s: String, x: Float, y: Float, size: Float, bold: Boolean = false,
+        align: Paint.Align = Paint.Align.LEFT, serif: Boolean = false, maxW: Float = 0f,
+        color: Int = Color.BLACK, spacing: Float = 0f,
+    ) {
+        font(size, bold, serif)
         text.textAlign = align
+        text.color = color
+        text.letterSpacing = spacing
         var out = s
         if (maxW > 0 && text.measureText(out) > maxW) {
             while (out.length > 1 && text.measureText("$out…") > maxW) out = out.dropLast(1)
             out = "$out…"
         }
         c.drawText(out, x, y, text)
+        text.color = Color.BLACK
+        text.letterSpacing = 0f
+    }
+
+    /** A row of equal cells, each a small grey caption over a bold value. Returns the new y. */
+    private fun stats(c: Canvas, cells: List<Pair<String, String>>, left: Float, right: Float, y: Float, k: Float): Float {
+        if (cells.isEmpty()) return y
+        val cw = (right - left) / cells.size
+        cells.forEachIndexed { i, (label, value) ->
+            val cx = left + cw * (i + 0.5f)
+            t(c, label, cx, y + 22 * k, 17 * k, align = Paint.Align.CENTER, color = LABEL_GREY, spacing = 0.08f, maxW = cw - 8 * k)
+            t(c, value, cx, y + 58 * k, 28 * k, bold = true, align = Paint.Align.CENTER, maxW = cw - 8 * k)
+        }
+        return y + 76 * k
     }
 
     /**
      * @param clock true for desk mode (big live clock on top), false for the sleep-screen image.
      * @param footer the status line at the bottom.
      */
-    fun draw(c: Canvas, w: Int, h: Int, wx: Weather?, now: Long, hoursN: Int, daysN: Int, clock: Boolean, footer: String, place: Place?) {
+    fun draw(
+        c: Canvas, w: Int, h: Int, wx: Weather?, now: Long, hoursN: Int, daysN: Int,
+        clock: Boolean, footer: String, place: Place?, st: BoardStyle,
+    ) {
         c.drawColor(Color.WHITE)
         val k = w / 758f
         val m = 30 * k
@@ -164,7 +210,18 @@ object Board {
 
         if (clock) {
             val d = Date(now)
-            t(c, SimpleDateFormat("HH:mm", Locale.US).format(d), w / 2f, 150 * k, 150 * k, bold = true, align = Paint.Align.CENTER)
+            if (st.clock24) {
+                t(c, SimpleDateFormat("HH:mm", Locale.US).format(d), w / 2f, 150 * k, 150 * k, bold = true, align = Paint.Align.CENTER)
+            } else {
+                // big h:mm with a small AM/PM beside it, centred as one unit
+                val hm = SimpleDateFormat("h:mm", Locale.US).format(d)
+                val ap = SimpleDateFormat("a", Locale.US).format(d)
+                val bw = width(hm, 150 * k, bold = true)
+                val aw = width(ap, 40 * k, bold = true)
+                val x = (w - bw - 12 * k - aw) / 2
+                t(c, hm, x, 150 * k, 150 * k, bold = true)
+                t(c, ap, x + bw + 12 * k, 150 * k, 40 * k, bold = true)
+            }
             t(c, SimpleDateFormat("EEEE, d MMMM", Locale.US).format(d), w / 2f, 200 * k, 32 * k, align = Paint.Align.CENTER, serif = true)
             y = 225 * k
             c.drawRect(m, y, w - m, y + 3 * k, line)
@@ -176,70 +233,109 @@ object Board {
         if (wx == null) {
             val msg = if (place == null) "Choose a location in E-ink Hub › Weather" else "No weather saved yet for ${place.label}"
             t(c, msg, w / 2f, y + 60 * k, 30 * k, align = Paint.Align.CENTER, serif = true, maxW = w - 2 * m)
-            t(c, footer, w / 2f, h - 24 * k, 20 * k, align = Paint.Align.CENTER, maxW = w - 2 * m)
+            t(c, footer, w / 2f, h - 20 * k, 20 * k, align = Paint.Align.CENTER, maxW = w - 2 * m)
             return
         }
 
-        // place + date
+        // header: place (and the date on the sleep screen, where there is no clock)
         val dateStr = Fmt.local(now / 1000, wx, "EEE d MMM")
-        t(c, wx.place.name, m, y, 34 * k, bold = true, serif = true, maxW = w - 2 * m - (if (clock) 0f else 170 * k))
-        if (!clock) t(c, dateStr, w - m, y, 28 * k, align = Paint.Align.RIGHT)
-        y += 18 * k
-
-        // current conditions
-        val icon = 190 * k
-        Icons.draw(c, wx.code, wx.isDay, m + icon / 2, y + icon / 2 + 4 * k, icon)
-        val tx = m + icon + 24 * k
-        t(c, Fmt.temp(wx.temp), tx, y + 128 * k, 132 * k, bold = true)
-        t(c, Wmo.label(wx.code), tx, y + 176 * k, 34 * k, serif = true, maxW = w - tx - m)
-        y += icon + 34 * k
-        val details = listOfNotNull(
-            "Feels ${Fmt.temp(wx.feels)}",
-            if (wx.humidity >= 0) "Humidity ${wx.humidity}%" else null,
-            "Wind ${Math.round(wx.wind)} ${wx.windUnit} ${Fmt.compass(wx.windDir)}".trim(),
-        ).joinToString("  ·  ")
-        t(c, details, m, y, 25 * k, maxW = w - 2 * m)
-        wx.upcomingDays(now, 1).firstOrNull()?.let { d ->
-            y += 36 * k
-            val sun = if (d.sunrise > 0) "  ·  Sunrise ${Fmt.local(d.sunrise, wx, "HH:mm")}  ·  Sunset ${Fmt.local(d.sunset, wx, "HH:mm")}" else ""
-            t(c, "High ${Fmt.temp(d.max)}  Low ${Fmt.temp(d.min)}$sun", m, y, 25 * k, maxW = w - 2 * m)
+        when (st.align) {
+            WeatherStore.ALIGN_CENTER -> {
+                t(c, wx.place.name, w / 2f, y, 34 * k, bold = true, serif = true, align = Paint.Align.CENTER, maxW = w - 2 * m)
+                if (!clock) {
+                    y += 34 * k
+                    t(c, dateStr, w / 2f, y, 24 * k, align = Paint.Align.CENTER, color = LABEL_GREY)
+                }
+            }
+            WeatherStore.ALIGN_RIGHT -> {
+                t(c, wx.place.name, w - m, y, 34 * k, bold = true, serif = true, align = Paint.Align.RIGHT, maxW = w - 2 * m - (if (clock) 0f else 170 * k))
+                if (!clock) t(c, dateStr, m, y, 26 * k)
+            }
+            else -> {
+                t(c, wx.place.name, m, y, 34 * k, bold = true, serif = true, maxW = w - 2 * m - (if (clock) 0f else 170 * k))
+                if (!clock) t(c, dateStr, w - m, y, 26 * k, align = Paint.Align.RIGHT)
+            }
         }
-        y += 22 * k
+        y += 16 * k
+
+        // big icon + temperature, as one block placed left, centre or right
+        val icon = 176 * k
+        val gap = 22 * k
+        val temp = Fmt.temp(wx.temp)
+        val label = Wmo.label(wx.code)
+        val textW = max(width(temp, 128 * k, bold = true), width(label, 34 * k, serif = true))
+        val blockW = min(icon + gap + textW, w - 2 * m)
+        val x0 = when (st.align) {
+            WeatherStore.ALIGN_LEFT -> m
+            WeatherStore.ALIGN_RIGHT -> w - m - blockW
+            else -> (w - blockW) / 2
+        }
+        Icons.draw(c, wx.code, wx.isDay, x0 + icon / 2, y + icon / 2 + 4 * k, icon)
+        val tx = x0 + icon + gap
+        t(c, temp, tx, y + 122 * k, 128 * k, bold = true)
+        t(c, label, tx, y + 166 * k, 34 * k, serif = true, maxW = w - tx - m)
+        y += icon + 14 * k
+
+        // details as two rows of captioned cells (room to breathe instead of one dotted line)
+        if (st.details) {
+            val today = wx.upcomingDays(now, 1).firstOrNull()
+            val row1 = listOfNotNull(
+                "FEELS LIKE" to Fmt.temp(wx.feels),
+                if (wx.humidity >= 0) "HUMIDITY" to "${wx.humidity}%" else null,
+                "WIND" to "${Math.round(wx.wind)} ${wx.windUnit} ${Fmt.compass(wx.windDir)}".trim(),
+                today?.uv?.takeIf { !it.isNaN() }?.let { "UV" to Math.round(it).toString() },
+            )
+            y = stats(c, row1, m, w - m, y, k)
+            if (today != null) {
+                val row2 = listOfNotNull(
+                    "HIGH" to Fmt.temp(today.max),
+                    "LOW" to Fmt.temp(today.min),
+                    if (today.sunrise > 0) "SUNRISE" to Fmt.local(today.sunrise, wx, st.hm) else null,
+                    if (today.sunset > 0) "SUNSET" to Fmt.local(today.sunset, wx, st.hm) else null,
+                )
+                y = stats(c, row2, m, w - m, y, k)
+            }
+            y += 6 * k
+        }
         c.drawRect(m, y, w - m, y + 3 * k, line)
 
         // hourly strip: 6 columns spread over the chosen number of hours
-        val step = max(1, hoursN / 6)
-        val hours = wx.upcomingHours(now, hoursN).filterIndexed { i, _ -> i % step == 0 }.take(6)
-        if (hours.isNotEmpty()) {
-            val colW = (w - 2 * m) / 6f
-            hours.forEachIndexed { i, hr ->
-                val cx = m + colW * (i + 0.5f)
-                t(c, Fmt.local(hr.time, wx, "HH:mm"), cx, y + 42 * k, 23 * k, align = Paint.Align.CENTER)
-                Icons.draw(c, hr.code, hr.isDay, cx, y + 88 * k, 64 * k)
-                t(c, Fmt.temp(hr.temp), cx, y + 154 * k, 30 * k, bold = true, align = Paint.Align.CENTER)
-                if (hr.pop > 0) t(c, "${hr.pop}%", cx, y + 184 * k, 21 * k, align = Paint.Align.CENTER)
+        if (st.hourly) {
+            val step = max(1, hoursN / 6)
+            val hours = wx.upcomingHours(now, hoursN).filterIndexed { i, _ -> i % step == 0 }.take(6)
+            if (hours.isNotEmpty()) {
+                val colW = (w - 2 * m) / 6f
+                hours.forEachIndexed { i, hr ->
+                    val cx = m + colW * (i + 0.5f)
+                    t(c, Fmt.local(hr.time, wx, st.hourLabel), cx, y + 38 * k, 22 * k, align = Paint.Align.CENTER, color = LABEL_GREY)
+                    Icons.draw(c, hr.code, hr.isDay, cx, y + 84 * k, 60 * k)
+                    t(c, Fmt.temp(hr.temp), cx, y + 146 * k, 29 * k, bold = true, align = Paint.Align.CENTER)
+                    if (hr.pop > 0) t(c, "${hr.pop}%", cx, y + 174 * k, 20 * k, align = Paint.Align.CENTER)
+                }
+                y += 188 * k
+            } else {
+                t(c, "Hourly forecast has run out; it refreshes when online.", m, y + 44 * k, 23 * k, maxW = w - 2 * m)
+                y += 66 * k
             }
-            y += 200 * k
             c.drawRect(m, y, w - m, y + 3 * k, line)
-        } else {
-            t(c, "Hourly forecast has run out; it refreshes when online.", m, y + 44 * k, 23 * k, maxW = w - 2 * m)
-            y += 66 * k
         }
 
         // daily rows, as many as fit above the footer
-        val rowH = 62 * k
-        val footerTop = h - 56 * k
-        val fit = max(0, ((footerTop - y - 8 * k) / rowH).toInt())
-        val days = wx.upcomingDays(now, min(daysN, fit))
-        y += 8 * k
-        for (d in days) {
-            val mid = y + rowH / 2
-            t(c, Fmt.local(d.time, wx, "EEE d"), m, mid + 10 * k, 28 * k, bold = true)
-            Icons.draw(c, d.code, true, m + 200 * k, mid, 52 * k)
-            t(c, Wmo.label(d.code), m + 244 * k, mid + 9 * k, 23 * k, serif = true, maxW = 210 * k)
-            t(c, "${Fmt.temp(d.max)} / ${Fmt.temp(d.min)}", w - m - 92 * k, mid + 10 * k, 28 * k, bold = true, align = Paint.Align.RIGHT)
-            if (d.pop > 0) t(c, "${d.pop}%", w - m, mid + 9 * k, 22 * k, align = Paint.Align.RIGHT)
-            y += rowH
+        if (st.daily) {
+            val rowH = 62 * k
+            val footerTop = h - 56 * k
+            val fit = max(0, ((footerTop - y - 8 * k) / rowH).toInt())
+            val days = wx.upcomingDays(now, min(daysN, fit))
+            y += 8 * k
+            for (d in days) {
+                val mid = y + rowH / 2
+                t(c, Fmt.local(d.time, wx, "EEE d"), m, mid + 10 * k, 28 * k, bold = true)
+                Icons.draw(c, d.code, true, m + 200 * k, mid, 52 * k)
+                t(c, Wmo.label(d.code), m + 244 * k, mid + 9 * k, 23 * k, serif = true, maxW = 210 * k)
+                t(c, "${Fmt.temp(d.max)} / ${Fmt.temp(d.min)}", w - m - 92 * k, mid + 10 * k, 28 * k, bold = true, align = Paint.Align.RIGHT)
+                if (d.pop > 0) t(c, "${d.pop}%", w - m, mid + 9 * k, 22 * k, align = Paint.Align.RIGHT)
+                y += rowH
+            }
         }
 
         c.drawRect(m, h - 52 * k, w - m, h - 51 * k, line)
@@ -267,12 +363,18 @@ object SleepImage {
         val (w, h) = screenSize(ctx)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val now = System.currentTimeMillis()
-        val updated = wx?.let { "Updated " + SimpleDateFormat("EEE HH:mm", Locale.US).format(Date(it.fetchedAt)) + "  ·  " } ?: ""
+        val hm = if (WeatherStore.style(ctx).clock24) "EEE HH:mm" else "EEE h:mm a"
+        val updated = wx?.let { "Updated " + SimpleDateFormat(hm, Locale.US).format(Date(it.fetchedAt)) + "  ·  " } ?: ""
+        val st = WeatherStore.style(ctx)
         Board.draw(
             Canvas(bmp), w, h, wx, now, WeatherStore.hours(ctx), WeatherStore.days(ctx),
-            clock = false, footer = "${updated}Sleeping — press power to wake", place = WeatherStore.place(ctx),
+            clock = false, footer = "${updated}Sleeping — press power to wake", place = WeatherStore.place(ctx), st = st,
         )
-        return bmp
+        if (!st.dark) return bmp
+        val dark = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        Canvas(dark).drawBitmap(bmp, 0f, 0f, Paint().apply { colorFilter = Board.invert })
+        bmp.recycle()
+        return dark
     }
 
     /** Returns the file path written (for display), or throws. Needs Android 10+ (MediaStore RELATIVE_PATH). */

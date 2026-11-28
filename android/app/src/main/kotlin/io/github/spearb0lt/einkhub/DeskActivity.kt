@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.BatteryManager
@@ -18,12 +19,14 @@ import android.widget.Toast
 
 /**
  * Desk mode: a full-screen clock and weather board. It follows the reader's normal sleep timeout
- * unless "Keep awake" is set to "while charging" or "always" in Weather settings.
+ * unless "Keep awake" is set to "while charging" or "always" in Weather settings. With
+ * "Refresh: manual only" it only fetches when tapped.
  * Tap to refresh the weather, Back to leave.
  */
 class DeskActivity : Activity() {
     private lateinit var board: View
     private var wx: Weather? = null
+    private lateinit var style: BoardStyle
     private val handler = Handler(Looper.getMainLooper())
 
     /** Redraw just after each minute boundary so the clock stays right. */
@@ -60,7 +63,7 @@ class DeskActivity : Activity() {
                 Board.draw(
                     c, width, height, wx, System.currentTimeMillis(),
                     WeatherStore.hours(context), WeatherStore.days(context), clock = true,
-                    footer = footer(), place = WeatherStore.place(context),
+                    footer = footer(), place = WeatherStore.place(context), st = style,
                 )
             }
         }
@@ -71,6 +74,10 @@ class DeskActivity : Activity() {
     override fun onResume() {
         super.onResume()
         wx = WeatherStore.load(this)
+        style = WeatherStore.style(this)
+        // dark board: draw normally, invert the whole view through a layer paint
+        if (style.dark) board.setLayerType(View.LAYER_TYPE_HARDWARE, Paint().apply { colorFilter = Board.invert })
+        else board.setLayerType(View.LAYER_TYPE_NONE, null)
         WeatherSync.listener = { ok ->
             if (ok) wx = WeatherStore.load(this)
             board.invalidate()
@@ -108,7 +115,7 @@ class DeskActivity : Activity() {
             board.invalidate()
             return
         }
-        if (!force && !WeatherSync.isStale(this, 15 * 60 * 1000L)) return
+        if (!force && (!WeatherStore.autoRefresh(this) || !WeatherSync.isStale(this, 15 * 60 * 1000L))) return
         if (!WeatherSync.isRunning) WeatherSync.startAsync(this)
     }
 

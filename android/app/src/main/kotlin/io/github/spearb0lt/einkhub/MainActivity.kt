@@ -9,7 +9,9 @@ import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.os.Handler
 import android.os.Looper
 import android.content.ComponentName
@@ -128,7 +130,7 @@ class MainActivity : Activity() {
         }
         var started = false
         // weather: on open, on reconnect, every 30 min on screen, and on Refresh
-        if (WeatherStore.place(this) != null && (force || WeatherSync.isStale(this, 15 * 60 * 1000L))) {
+        if (WeatherStore.place(this) != null && (force || (WeatherStore.autoRefresh(this) && WeatherSync.isStale(this, 15 * 60 * 1000L)))) {
             if (!WeatherSync.isRunning) WeatherSync.startAsync(this)
             started = true
         }
@@ -416,30 +418,42 @@ class MainActivity : Activity() {
             val msg = if (Sync.isOnline(this)) "Fetching weather… (tap Refresh if nothing appears)"
             else "No weather saved for this place yet. Turn on Wi-Fi and tap Refresh."
             add(tv(msg, 15f), top = 14)
+            if (!Sync.isOnline(this)) add(button("Wi-Fi settings") { openWifiSettings() }, top = 10, h = px(44))
             return
         }
         val now = System.currentTimeMillis()
+        val st = WeatherStore.style(this)
 
-        val cur = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        // big icon + temperature as one block: left, centre or right (Settings > Look)
+        val cur = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL or when (st.align) {
+                WeatherStore.ALIGN_LEFT -> Gravity.START
+                WeatherStore.ALIGN_RIGHT -> Gravity.END
+                else -> Gravity.CENTER_HORIZONTAL
+            }
+        }
         cur.addView(IconView(this, w.code, w.isDay, px(104)))
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(14), 0, 0, 0) }
         col.addView(tv(Fmt.temp(w.temp) + w.tempUnit.drop(1), 46f, bold = true))
         col.addView(tv(Wmo.label(w.code), 19f, serif = true))
-        cur.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        cur.addView(col, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         add(cur, top = 8)
 
-        val details = listOfNotNull(
-            "Feels ${Fmt.temp(w.feels)}",
-            if (w.humidity >= 0) "humidity ${w.humidity}%" else null,
-            "wind ${Math.round(w.wind)} ${w.windUnit} ${Fmt.compass(w.windDir)}".trim(),
-            if (w.precip > 0) "${w.precip} ${if (w.fahrenheit) "in" else "mm"} rain" else null,
-        ).joinToString(" · ")
-        add(tv(details, 14.5f), top = 6)
-        w.upcomingDays(now, 1).firstOrNull()?.let { d ->
-            val uv = if (!d.uv.isNaN()) " · UV ${Math.round(d.uv)}" else ""
-            add(tv("Today ${Fmt.temp(d.max)} / ${Fmt.temp(d.min)} · sunrise ${Fmt.local(d.sunrise, w, "HH:mm")} · sunset ${Fmt.local(d.sunset, w, "HH:mm")}$uv", 14.5f), top = 3)
-        }
-        add(tv("Conditions as of ${Fmt.local(w.time, w, "HH:mm")} local time.", 12.5f), top = 3)
+        val today = w.upcomingDays(now, 1).firstOrNull()
+        add(statRow(listOfNotNull(
+            "FEELS LIKE" to Fmt.temp(w.feels),
+            if (w.humidity >= 0) "HUMIDITY" to "${w.humidity}%" else null,
+            "WIND" to "${Math.round(w.wind)} ${w.windUnit} ${Fmt.compass(w.windDir)}".trim(),
+            today?.uv?.takeIf { !it.isNaN() }?.let { "UV" to Math.round(it).toString() },
+        )), top = 12)
+        if (today != null) add(statRow(listOfNotNull(
+            "HIGH" to Fmt.temp(today.max),
+            "LOW" to Fmt.temp(today.min),
+            if (today.sunrise > 0) "SUNRISE" to Fmt.local(today.sunrise, w, st.hm) else null,
+            if (today.sunset > 0) "SUNSET" to Fmt.local(today.sunset, w, st.hm) else null,
+        )), top = 10)
+        val rain = if (w.precip > 0) " · ${w.precip} ${if (w.fahrenheit) "in" else "mm"} rain now" else ""
+        add(tv("Conditions as of ${Fmt.local(w.time, w, st.hm)} local time$rain.", 12.5f).apply { gravity = Gravity.CENTER }, top = 10)
 
         val hours = w.upcomingHours(now, WeatherStore.hours(this))
         heading("Next ${WeatherStore.hours(this)} hours")
@@ -449,7 +463,7 @@ class MainActivity : Activity() {
             for (i in 0 until 6) {
                 val cell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
                 row.getOrNull(i)?.let { hr ->
-                    cell.addView(tv(Fmt.local(hr.time, w, "HH:mm"), 12.5f).apply { gravity = Gravity.CENTER })
+                    cell.addView(tv(Fmt.local(hr.time, w, st.hourLabel), 12.5f).apply { gravity = Gravity.CENTER })
                     cell.addView(IconView(this, hr.code, hr.isDay, px(38)))
                     cell.addView(tv(Fmt.temp(hr.temp), 16f, bold = true).apply { gravity = Gravity.CENTER })
                     cell.addView(tv(if (hr.pop > 0) "${hr.pop}%" else " ", 12f).apply { gravity = Gravity.CENTER })
@@ -515,6 +529,33 @@ class MainActivity : Activity() {
             openWeatherSettings(keep = true)
         }, top = 4)
         add(tv("All 16 days and 72 hours are saved on each refresh, so the forecast keeps going for days without Wi-Fi.", 12.5f), top = 6)
+
+        heading("Look")
+        add(tv("Big temperature", 14f, bold = true), top = 2)
+        add(choices(listOf("Left" to WeatherStore.ALIGN_LEFT, "Centre" to WeatherStore.ALIGN_CENTER, "Right" to WeatherStore.ALIGN_RIGHT),
+            WeatherStore.style(this).align) {
+            WeatherStore.set(this, "align", it); redrawSleepImage(); openWeatherSettings(keep = true)
+        }, top = 4)
+        add(tv("Show on sleep screen and desk (tap to toggle)", 14f, bold = true), top = 10)
+        add(toggles(listOf("Details" to "show_details", "Hourly" to "show_hourly", "Daily" to "show_daily")), top = 4)
+        add(tv("Hiding a section leaves room for more forecast days.", 12.5f), top = 4)
+        add(tv("Clock", 14f, bold = true), top = 10)
+        add(choices(listOf("24-hour" to 1, "12-hour" to 0), if (WeatherStore.style(this).clock24) 1 else 0) {
+            WeatherStore.set(this, "clock24", it == 1); redrawSleepImage(); openWeatherSettings(keep = true)
+        }, top = 4)
+        add(tv("Sleep screen and desk colours", 14f, bold = true), top = 10)
+        add(choices(listOf("Light" to 0, "Dark" to 1), if (WeatherStore.style(this).dark) 1 else 0) {
+            WeatherStore.set(this, "dark", it == 1); redrawSleepImage(); openWeatherSettings(keep = true)
+        }, top = 4)
+
+        heading("Updates")
+        add(choices(listOf("Automatic" to 1, "Only on Refresh" to 0), if (WeatherStore.autoRefresh(this)) 1 else 0) {
+            WeatherStore.set(this, "auto", it == 1); openWeatherSettings(keep = true)
+        }, top = 2)
+        add(tv("Automatic fetches on open, when Wi-Fi reconnects, every 30 minutes on screen and hourly in the background, " +
+            "but only over a connection that is already on. The app never switches Wi-Fi on by itself; " +
+            "use the button below or the BOOX quick settings when you want it.", 12.5f), top = 6)
+        add(button("Wi-Fi settings") { openWifiSettings() }, top = 8, h = px(44))
 
         heading("Sleep screen")
         val on = WeatherStore.sleepImage(this)
@@ -634,6 +675,49 @@ class MainActivity : Activity() {
                 toast("Couldn't open the wallpaper settings on this device")
             }
         }
+    }
+
+    /** Captioned value cells side by side (the Weather tab's details). */
+    private fun statRow(cells: List<Pair<String, String>>): View {
+        val row = LinearLayout(this)
+        for ((label, value) in cells) {
+            val cell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+            cell.addView(tv(label, 10.5f).apply { gravity = Gravity.CENTER; letterSpacing = 0.08f; setTextColor(0xFF4A4A4A.toInt()) })
+            cell.addView(tv(value, 17f, bold = true).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            row.addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        return row
+    }
+
+    /** Independent on/off buttons for boolean settings; "on" is drawn inverted. */
+    private fun toggles(opts: List<Pair<String, String>>): View {
+        val row = LinearLayout(this)
+        val p = WeatherStore.prefs(this)
+        opts.forEachIndexed { i, (label, key) ->
+            val on = p.getBoolean(key, true)
+            val b = button(label) {
+                WeatherStore.set(this, key, !on); redrawSleepImage(); openWeatherSettings(keep = true)
+            }.apply {
+                background = box(if (on) Color.BLACK else Color.WHITE)
+                setTextColor(if (on) Color.WHITE else Color.BLACK)
+            }
+            row.addView(b, LinearLayout.LayoutParams(0, px(42), 1f).apply { if (i > 0) marginStart = px(6) })
+        }
+        return row
+    }
+
+    /** Opens Android's Wi-Fi panel/settings so you switch Wi-Fi on yourself. */
+    private fun openWifiSettings() {
+        val panel = if (Build.VERSION.SDK_INT >= 29) Intent(Settings.Panel.ACTION_WIFI) else null
+        for (i in listOfNotNull(panel, Intent(Settings.ACTION_WIFI_SETTINGS))) {
+            try {
+                startActivity(i)
+                return
+            } catch (e: Exception) {
+                // try the next one
+            }
+        }
+        toast("Couldn't open Wi-Fi settings")
     }
 
     /** A row of toggle buttons; the selected one is drawn inverted. */
