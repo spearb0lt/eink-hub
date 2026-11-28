@@ -256,7 +256,7 @@ def fetch_github():
         if not rp["branch"]:
             return "–"
         try:
-            j = get_json("https://api.github.com/repos/%s/%s/actions/runs?per_page=1&branch=%s"
+            j = get_json("https://api.github.com/repos/%s/%s/actions/runs?per_page=1&status=completed&branch=%s"
                          % (CFG["github_user"], rp["name"], rp["branch"]),
                          headers={"Authorization": "bearer " + token, "Accept": "application/vnd.github+json"})
         except Exception as e:
