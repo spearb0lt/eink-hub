@@ -27,6 +27,20 @@ A native Kotlin app (no third-party libraries, ~55 KB APK, Android 8+) that show
 - E-ink friendly: black on white, no animations or ripples, Page up/down buttons, no smooth scrolling.
 - **Paper** launches KOReader, where the `dailypaper` plugin fetches today's EPUB.
 
+### Weather (app 1.2)
+
+The **Weather** tab gets its data directly from [Open-Meteo](https://open-meteo.com) on the device. It needs no API key, no account and no Google services.
+
+- **Location:** choose it with an in-app city search (Open-Meteo geocoding). The app remembers up to 6 places, so you can switch between them.
+- **What it shows:** current conditions, today's high/low, sunrise and sunset, an hourly forecast (6/12/24/48 hours) and a daily forecast (3/5/7/10/14 days). Units can be °C with km/h or °F with mph. Icons are drawn as plain black shapes.
+- **When it refreshes:** when you open the app, when Wi-Fi reconnects, every 30 minutes while it's on screen, on **Refresh**, and from the hourly background job. It skips the fetch if the saved copy is less than 15 minutes old (45 minutes for the job).
+- **Offline:** you always see the last fetch, with how old it is. Each fetch saves 16 days and 72 hours, so past hours drop off but the forecast keeps going for days without Wi-Fi.
+- **Desk mode:** a full-screen clock and weather board. By default the reader sleeps on its normal timeout. You can set **Keep awake** to *while charging* or *always*.
+- **Sleep screen:** after each fetch the app redraws `Pictures/00-eink-weather.png` at screen size.
+  - Select that picture **once** in BOOX *Wallpaper Settings › Lock-screen Screensaver*.
+  - BOOX reads the file every time the reader sleeps, so the sleep screen always shows the last fetched weather.
+  - The app rewrites the file in place through MediaStore, which only works because the app owns the file. If you delete the file, the app creates it again; select it again after BOOX's picker lists it, which may take a reboot.
+
 Build: `cd android && ./gradlew assembleRelease` (JDK 17, Android SDK 35). Release signing reads `EINKHUB_KEYSTORE`, `EINKHUB_KEYSTORE_PASS` and `EINKHUB_KEY_ALIAS` from the environment. `.github/workflows/android.yml` builds on every change under `android/`. It publishes to the `app-latest` release only when the secrets `EINKHUB_KEYSTORE_B64` and `EINKHUB_KEYSTORE_PASS` are set, so CI APKs share the local signing key.
 
 ## Design choices for e-ink

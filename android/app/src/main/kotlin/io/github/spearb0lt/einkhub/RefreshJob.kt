@@ -9,13 +9,15 @@ import android.content.Context
 
 /**
  * Hourly background refresh, only when a network is up. It never turns Wi-Fi on; on a sleeping
- * e-reader it simply runs the next time the device is awake and online.
+ * e-reader it simply runs the next time the device is awake and online. It also refreshes the
+ * weather (and with it the sleep-screen image) when the saved copy is over 45 minutes old.
  */
 class RefreshJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
             val ok = Sync.run(applicationContext)
-            jobFinished(params, ok == false) // retry later with backoff only on a real failure
+            val wok = if (WeatherSync.isStale(applicationContext, 45 * 60 * 1000L)) WeatherSync.run(applicationContext) else true
+            jobFinished(params, ok == false || wok == false) // retry later with backoff only on a real failure
         }.start()
         return true
     }

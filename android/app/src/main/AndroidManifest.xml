@@ -30,6 +30,13 @@
             </intent-filter>
         </activity>
 
+        <!-- full-screen clock + weather board -->
+        <activity
+            android:name=".DeskActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode|fontScale"
+            android:exported="false"
+            android:theme="@style/Eink.Desk" />
+
         <service
             android:name=".RefreshJob"
             android:exported="false"

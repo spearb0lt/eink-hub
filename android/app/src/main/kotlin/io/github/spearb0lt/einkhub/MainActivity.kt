@@ -12,12 +12,17 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.content.ComponentName
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -27,9 +32,10 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * One screen, three tabs (GitHub, Hacker News, News) and a detail page for a story or article.
- * Always renders the saved copy first, then refreshes in the background when online, so it works
- * the same with Wi-Fi off: you see the last data that was fetched, with its age in the status line.
+ * One screen, four tabs (Weather, GitHub, Hacker News, News) and a detail page for a story,
+ * article or settings. Always renders the saved copy first, then refreshes in the background when
+ * online, so it works the same with Wi-Fi off: you see the last data that was fetched, with its
+ * age in the status line.
  */
 class MainActivity : Activity() {
     private lateinit var status: TextView
@@ -38,9 +44,10 @@ class MainActivity : Activity() {
     private val tabs = ArrayList<TextView>()
 
     private var hub: Hub? = null
+    private var wx: Weather? = null
     private var tab = 0
     private var inDetail = false
-    private val tabScroll = IntArray(3)
+    private val tabScroll = IntArray(4)
     private val handler = Handler(Looper.getMainLooper())
     private val dp get() = resources.displayMetrics.density
 
@@ -68,21 +75,29 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tab = getPreferences(MODE_PRIVATE).getInt("tab", 0).coerceIn(0, 2)
+        // "tab4": tab indexes changed when Weather became the first tab
+        tab = getPreferences(MODE_PRIVATE).getInt("tab4", 0).coerceIn(0, 3)
         buildChrome()
         RefreshJob.schedule(this)
         hub = Store.load(this)
+        wx = WeatherStore.load(this)
         renderList()
     }
 
     override fun onResume() {
         super.onResume()
         Sync.listener = ::onSynced
+        WeatherSync.listener = ::onWeather
         // the background job may have saved newer data while we were paused
         val saved = Store.load(this)
         if (saved != null && changed(saved)) {
             hub = saved
             if (!inDetail) renderList(keepScroll = true)
+        }
+        val w = WeatherStore.load(this)
+        if (w?.fetchedAt != wx?.fetchedAt) {
+            wx = w
+            if (!inDetail && tab == 0) renderList(keepScroll = true)
         }
         updateStatus()
         handler.post(tick)
@@ -92,9 +107,10 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         Sync.listener = null
+        WeatherSync.listener = null
         handler.removeCallbacksAndMessages(null)
         runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback) }
-        getPreferences(MODE_PRIVATE).edit().putInt("tab", tab).apply()
+        getPreferences(MODE_PRIVATE).edit().putInt("tab4", tab).apply()
     }
 
     private fun changed(h: Hub): Boolean {
@@ -110,13 +126,26 @@ class MainActivity : Activity() {
             if (force) toast("Offline. Showing the saved copy; it refreshes when Wi-Fi is on.")
             return
         }
-        val last = Store.prefs(this).getLong("ok", 0)
-        if (!force && System.currentTimeMillis() - last < 15 * 60 * 1000L) {
-            updateStatus()
-            return
+        var started = false
+        // weather: on open, on reconnect, every 30 min on screen, and on Refresh
+        if (WeatherStore.place(this) != null && (force || WeatherSync.isStale(this, 15 * 60 * 1000L))) {
+            if (!WeatherSync.isRunning) WeatherSync.startAsync(this)
+            started = true
         }
-        if (!Sync.isRunning) Sync.startAsync(this)
-        updateStatus(syncing = true)
+        val last = Store.prefs(this).getLong("ok", 0)
+        if (force || System.currentTimeMillis() - last >= 15 * 60 * 1000L) {
+            if (!Sync.isRunning) Sync.startAsync(this)
+            started = true
+        }
+        updateStatus(syncing = started)
+    }
+
+    private fun onWeather(ok: Boolean) {
+        if (ok) {
+            wx = WeatherStore.load(this)
+            if (!inDetail && tab == 0) renderList(keepScroll = true)
+        }
+        updateStatus()
     }
 
     private fun onSynced(ok: Boolean) {
@@ -131,6 +160,10 @@ class MainActivity : Activity() {
     }
 
     private fun updateStatus(syncing: Boolean = false) {
+        if (tab == 0) {
+            weatherStatus()
+            return
+        }
         val p = Store.prefs(this)
         val ok = p.getLong("ok", 0)
         val fail = p.getLong("fail", 0)
@@ -141,6 +174,23 @@ class MainActivity : Activity() {
         when {
             syncing -> s.append(" · refreshing…")
             !Sync.isOnline(this) -> s.append(if (h == null) " · offline" else " · offline, showing saved copy")
+            fail > ok -> s.append(" · last refresh failed: ").append(p.getString("err", "?"))
+        }
+        status.text = s
+    }
+
+    private fun weatherStatus() {
+        val p = WeatherStore.prefs(this)
+        val ok = p.getLong("ok", 0)
+        val fail = p.getLong("fail", 0)
+        val w = wx
+        val s = StringBuilder()
+        if (WeatherStore.place(this) == null) s.append("No location chosen yet")
+        else if (w == null) s.append("No weather saved yet")
+        else s.append("Weather fetched ${clock(w.fetchedAt)} (${ago(w.fetchedAt)})")
+        when {
+            WeatherSync.isRunning -> s.append(" · refreshing…")
+            !Sync.isOnline(this) -> s.append(if (w == null) " · offline" else " · offline, showing saved copy")
             fail > ok -> s.append(" · last refresh failed: ").append(p.getString("err", "?"))
         }
         status.text = s
@@ -165,7 +215,7 @@ class MainActivity : Activity() {
         root.addView(status)
 
         val tabRow = LinearLayout(this)
-        listOf("GitHub", "Hacker News", "News").forEachIndexed { i, name ->
+        listOf("Weather", "GitHub", "HN", "News").forEachIndexed { i, name ->
             val t = tv(name, 15f, bold = true).apply {
                 gravity = Gravity.CENTER
                 setOnClickListener { selectTab(i) }
@@ -211,6 +261,7 @@ class MainActivity : Activity() {
         tab = i
         inDetail = false
         renderList(keepScroll = true)
+        updateStatus()
     }
 
     private fun page(dir: Int) {
@@ -245,12 +296,14 @@ class MainActivity : Activity() {
         content.removeAllViews()
         styleTabs()
         val h = hub
-        if (h == null) {
+        if (tab == 0) {
+            renderWeather()
+        } else if (h == null) {
             add(tv("Nothing saved yet.", 18f, bold = true, serif = true), top = 24)
             add(tv("Turn on Wi-Fi and tap Refresh. After the first download everything here stays readable offline.", 15f), top = 8)
         } else when (tab) {
-            0 -> renderGitHub(h)
-            1 -> renderHn(h)
+            1 -> renderGitHub(h)
+            2 -> renderHn(h)
             else -> renderNews(h)
         }
         val y = if (keepScroll) tabScroll[tab] else 0
@@ -338,16 +391,278 @@ class MainActivity : Activity() {
         if (h.errors.isNotEmpty()) add(tv("Feeds that failed in the last build: " + h.errors.joinToString("; "), 12f), top = 12)
     }
 
+    // ------------------------------------------------------------------ weather
+
+    private fun renderWeather() {
+        val place = WeatherStore.place(this)
+        if (place == null) {
+            add(tv("Weather", 20f, bold = true, serif = true), top = 10)
+            add(tv("Choose a location to start. Forecasts come from Open-Meteo (no account or key) and stay readable offline. " +
+                "After each refresh the app can also draw the weather onto the BOOX sleep screen.", 15f), top = 6)
+            add(button("Choose location") { openPlaceSearch() }, top = 14, h = px(46))
+            return
+        }
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(tv(place.label, 17f, bold = true, serif = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        head.addView(button("Desk") { startActivity(Intent(this, DeskActivity::class.java)) },
+            LinearLayout.LayoutParams(WRAP_CONTENT, px(40)).apply { marginStart = px(6) })
+        head.addView(button("Settings") { openWeatherSettings() },
+            LinearLayout.LayoutParams(WRAP_CONTENT, px(40)).apply { marginStart = px(6) })
+        add(head, top = 4)
+
+        val w = wx
+        if (w == null || !w.place.same(place)) {
+            val msg = if (Sync.isOnline(this)) "Fetching weather… (tap Refresh if nothing appears)"
+            else "No weather saved for this place yet. Turn on Wi-Fi and tap Refresh."
+            add(tv(msg, 15f), top = 14)
+            return
+        }
+        val now = System.currentTimeMillis()
+
+        val cur = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        cur.addView(IconView(this, w.code, w.isDay, px(104)))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(14), 0, 0, 0) }
+        col.addView(tv(Fmt.temp(w.temp) + w.tempUnit.drop(1), 46f, bold = true))
+        col.addView(tv(Wmo.label(w.code), 19f, serif = true))
+        cur.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        add(cur, top = 8)
+
+        val details = listOfNotNull(
+            "Feels ${Fmt.temp(w.feels)}",
+            if (w.humidity >= 0) "humidity ${w.humidity}%" else null,
+            "wind ${Math.round(w.wind)} ${w.windUnit} ${Fmt.compass(w.windDir)}".trim(),
+            if (w.precip > 0) "${w.precip} ${if (w.fahrenheit) "in" else "mm"} rain" else null,
+        ).joinToString(" · ")
+        add(tv(details, 14.5f), top = 6)
+        w.upcomingDays(now, 1).firstOrNull()?.let { d ->
+            val uv = if (!d.uv.isNaN()) " · UV ${Math.round(d.uv)}" else ""
+            add(tv("Today ${Fmt.temp(d.max)} / ${Fmt.temp(d.min)} · sunrise ${Fmt.local(d.sunrise, w, "HH:mm")} · sunset ${Fmt.local(d.sunset, w, "HH:mm")}$uv", 14.5f), top = 3)
+        }
+        add(tv("Conditions as of ${Fmt.local(w.time, w, "HH:mm")} local time.", 12.5f), top = 3)
+
+        val hours = w.upcomingHours(now, WeatherStore.hours(this))
+        heading("Next ${WeatherStore.hours(this)} hours")
+        if (hours.isEmpty()) add(tv("The saved hourly forecast has run out. It refreshes when Wi-Fi is on.", 14f), top = 4)
+        hours.chunked(6).forEach { row ->
+            val line = LinearLayout(this)
+            for (i in 0 until 6) {
+                val cell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+                row.getOrNull(i)?.let { hr ->
+                    cell.addView(tv(Fmt.local(hr.time, w, "HH:mm"), 12.5f).apply { gravity = Gravity.CENTER })
+                    cell.addView(IconView(this, hr.code, hr.isDay, px(38)))
+                    cell.addView(tv(Fmt.temp(hr.temp), 16f, bold = true).apply { gravity = Gravity.CENTER })
+                    cell.addView(tv(if (hr.pop > 0) "${hr.pop}%" else " ", 12f).apply { gravity = Gravity.CENTER })
+                }
+                line.addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            }
+            add(line, top = 6)
+        }
+
+        val days = w.upcomingDays(now, WeatherStore.days(this))
+        heading("Next ${days.size} days")
+        if (days.isEmpty()) add(tv("The saved daily forecast has run out. It refreshes when Wi-Fi is on.", 14f), top = 4)
+        for (d in days) {
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = px(46) }
+            row.addView(tv(Fmt.local(d.time, w, "EEE d"), 15f, bold = true), LinearLayout.LayoutParams(px(64), WRAP_CONTENT))
+            row.addView(IconView(this, d.code, true, px(34)))
+            row.addView(tv(Wmo.label(d.code), 14f, serif = true).apply { setPadding(px(8), 0, 0, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.END },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            row.addView(tv("${Fmt.temp(d.max)} / ${Fmt.temp(d.min)}", 15f, bold = true))
+            row.addView(tv(if (d.pop > 0) "${d.pop}%" else "", 12.5f).apply { gravity = Gravity.END },
+                LinearLayout.LayoutParams(px(44), WRAP_CONTENT))
+            add(row)
+            add(rule(1))
+        }
+        add(tv("Weather data by Open-Meteo.com (CC BY 4.0).", 11.5f), top = 10)
+    }
+
+    private fun openWeatherSettings(keep: Boolean = false): Unit = showDetail(keep) {
+        val place = WeatherStore.place(this)
+        add(tv("Weather settings", 21f, bold = true, serif = true), top = 10)
+
+        heading("Location")
+        add(tv(place?.label ?: "None chosen", 16f, bold = true), top = 2)
+        add(button("Search for a place") { openPlaceSearch() }, top = 8, h = px(44))
+        val saved = WeatherStore.saved(this).filterNot { place != null && it.same(place) }
+        if (saved.isNotEmpty()) {
+            add(tv("Saved places (tap to switch)", 13f), top = 12)
+            for (p in saved) {
+                val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = px(44) }
+                row.addView(tv(p.label, 16f, serif = true).apply { setOnClickListener { usePlace(p) } },
+                    LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                row.addView(button("Forget") { WeatherStore.forget(this, p); openWeatherSettings(keep = true) },
+                    LinearLayout.LayoutParams(WRAP_CONTENT, px(36)))
+                add(row)
+                add(rule(1))
+            }
+        }
+
+        heading("Forecast")
+        add(tv("Days to show", 14f, bold = true), top = 2)
+        add(choices(listOf(3, 5, 7, 10, 14).map { it.toString() to it }, WeatherStore.days(this)) {
+            WeatherStore.set(this, "days", it); redrawSleepImage(); openWeatherSettings(keep = true)
+        }, top = 4)
+        add(tv("Hours to show", 14f, bold = true), top = 10)
+        add(choices(listOf(6, 12, 24, 48).map { it.toString() to it }, WeatherStore.hours(this)) {
+            WeatherStore.set(this, "hours", it); redrawSleepImage(); openWeatherSettings(keep = true)
+        }, top = 4)
+        add(tv("Units", 14f, bold = true), top = 10)
+        add(choices(listOf("°C, km/h" to 0, "°F, mph" to 1), if (WeatherStore.fahrenheit(this)) 1 else 0) {
+            WeatherStore.set(this, "fahrenheit", it == 1)
+            // the saved copy keeps showing in its own units until the next successful fetch
+            if (Sync.isOnline(this)) refresh(force = true) else toast("Offline. New units apply at the next refresh.")
+            openWeatherSettings(keep = true)
+        }, top = 4)
+        add(tv("All 16 days and 72 hours are saved on each refresh, so the forecast keeps going for days without Wi-Fi.", 12.5f), top = 6)
+
+        heading("Sleep screen")
+        val on = WeatherStore.sleepImage(this)
+        add(choices(listOf("On" to 1, "Off" to 0), if (on) 1 else 0) {
+            WeatherStore.set(this, "sleep_image", it == 1)
+            if (it == 1) redrawSleepImage()
+            openWeatherSettings(keep = true)
+        }, top = 2)
+        val wp = WeatherStore.prefs(this)
+        val path = wp.getString("img_path", null)
+        val info = StringBuilder("After every weather refresh the app redraws ${SleepImage.NAME} in Pictures. ")
+            .append("Pick it once in BOOX Wallpaper Settings › Lock-screen Screensaver and the reader shows the latest weather whenever it sleeps.")
+        if (path != null) info.append("\n\nLast written ${ago(wp.getLong("img_at", 0))}: $path")
+        wp.getString("img_err", null)?.let { info.append("\n\nLast write failed: $it") }
+        add(tv(info, 13.5f), top = 6)
+        val row = LinearLayout(this)
+        row.addView(button("Redraw now") { redrawSleepImage(toastWhenDone = true) },
+            LinearLayout.LayoutParams(0, px(44), 1f).apply { marginEnd = px(6) })
+        row.addView(button("BOOX wallpapers") { openBooxWallpapers() }, LinearLayout.LayoutParams(0, px(44), 1f))
+        add(row, top = 8)
+
+        heading("Desk mode")
+        add(tv("Keep the reader awake while Desk mode is open", 14f, bold = true), top = 2)
+        add(choices(listOf("Off" to WeatherStore.KEEP_OFF, "While charging" to WeatherStore.KEEP_CHARGING, "Always" to WeatherStore.KEEP_ALWAYS),
+            WeatherStore.keepAwake(this)) {
+            WeatherStore.set(this, "keep_awake", it); openWeatherSettings(keep = true)
+        }, top = 4)
+        add(tv("Off follows the reader's own sleep timeout. Desk mode redraws the clock each minute and the weather every 30 minutes.", 12.5f), top = 6)
+        add(button("Open Desk mode") { startActivity(Intent(this, DeskActivity::class.java)) }, top = 10, h = px(44))
+    }
+
+    private fun openPlaceSearch(): Unit = showDetail {
+        add(tv("Find a place", 21f, bold = true, serif = true), top = 10)
+        add(tv("Type a city, town or area, then Search. Needs Wi-Fi.", 13.5f), top = 4)
+        val input = EditText(this).apply {
+            setSingleLine()
+            textSize = 18f
+            setTextColor(Color.BLACK)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            background = box(Color.WHITE)
+            setPadding(px(10), px(8), px(10), px(8))
+        }
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val go = {
+            val q = input.text.toString().trim()
+            if (q.length >= 2) {
+                getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(input.windowToken, 0)
+                searchPlaces(q, results)
+            }
+        }
+        input.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEARCH) { go(); true } else false }
+        add(input, top = 10)
+        add(button("Search") { go() }, top = 8, h = px(44))
+        add(results, top = 6)
+        input.requestFocus()
+    }
+
+    private fun searchPlaces(q: String, into: LinearLayout) {
+        into.removeAllViews()
+        if (!Sync.isOnline(this)) {
+            into.addView(tv("Offline. Turn on Wi-Fi to search.", 15f))
+            return
+        }
+        into.addView(tv("Searching…", 15f))
+        Thread {
+            val r = runCatching { WeatherSync.search(q) }
+            handler.post {
+                into.removeAllViews()
+                r.onFailure { into.addView(tv("Search failed: ${it.message}", 15f)) }
+                r.onSuccess { list ->
+                    if (list.isEmpty()) into.addView(tv("No places found for “$q”.", 15f))
+                    for (p in list) {
+                        val row = vbox()
+                        row.addView(tv(p.name, 17f, bold = true, serif = true))
+                        row.addView(tv(p.region.ifBlank { "%.2f, %.2f".format(Locale.US, p.lat, p.lon) }, 13f))
+                        row.setOnClickListener { usePlace(p) }
+                        into.addView(row)
+                        into.addView(View(this).apply { setBackgroundColor(Color.BLACK) }, LinearLayout.LayoutParams(MATCH_PARENT, px(1)))
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun usePlace(p: Place) {
+        WeatherStore.setPlace(this, p)
+        wx = WeatherStore.load(this)?.takeIf { it.place.same(p) }
+        tab = 0
+        inDetail = false
+        renderList()
+        refresh(force = true)
+    }
+
+    /** Re-renders the sleep-screen image from the saved copy (no network needed). */
+    private fun redrawSleepImage(toastWhenDone: Boolean = false) {
+        if (!WeatherStore.sleepImage(this)) return
+        val app = applicationContext
+        Thread {
+            val r = runCatching { SleepImage.write(app, WeatherStore.load(app)) }
+            r.onFailure { WeatherStore.prefs(app).edit().putString("img_err", it.message ?: it.javaClass.simpleName).apply() }
+            r.onSuccess { WeatherStore.prefs(app).edit().remove("img_err").apply() }
+            if (toastWhenDone) handler.post {
+                toast(r.fold({ "Sleep screen updated: $it" }, { "Failed: ${it.message}" }))
+            }
+        }.start()
+    }
+
+    private fun openBooxWallpapers() {
+        val explicit = Intent().setComponent(ComponentName("com.onyx", "com.onyx.common.screen.ui.WallpaperActivity"))
+        try {
+            startActivity(explicit)
+        } catch (e: Exception) {
+            try {
+                startActivity(Intent(Intent.ACTION_SET_WALLPAPER))
+            } catch (e2: Exception) {
+                toast("Couldn't open the wallpaper settings on this device")
+            }
+        }
+    }
+
+    /** A row of toggle buttons; the selected one is drawn inverted. */
+    private fun choices(opts: List<Pair<String, Int>>, selected: Int, onPick: (Int) -> Unit): View {
+        val row = LinearLayout(this)
+        opts.forEachIndexed { i, (label, value) ->
+            val on = value == selected
+            val b = button(label) { if (!on) onPick(value) }.apply {
+                background = box(if (on) Color.BLACK else Color.WHITE)
+                setTextColor(if (on) Color.WHITE else Color.BLACK)
+                setPadding(px(4), 0, px(4), 0)
+            }
+            row.addView(b, LinearLayout.LayoutParams(0, px(42), 1f).apply { if (i > 0) marginStart = px(6) })
+        }
+        return row
+    }
+
     // ------------------------------------------------------------------ detail pages
 
-    private fun showDetail(fill: () -> Unit) {
-        tabScroll[tab] = scroll.scrollY
+    /** [keepScroll]: re-rendering the same page (e.g. after a settings tap) stays where it was. */
+    private fun showDetail(keepScroll: Boolean = false, fill: () -> Unit) {
+        val y = if (keepScroll && inDetail) scroll.scrollY else 0
+        if (!inDetail) tabScroll[tab] = scroll.scrollY
         inDetail = true
         content.removeAllViews()
         styleTabs()
         add(button("‹  Back") { onBackPressedCompat() }.apply { gravity = Gravity.CENTER }, top = 2, w = WRAP_CONTENT, h = px(40))
         fill()
-        scroll.post { scroll.scrollTo(0, 0) }
+        scroll.post { scroll.scrollTo(0, y) }
     }
 
     private fun onBackPressedCompat() {
