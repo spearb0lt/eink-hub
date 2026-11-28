@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 108dp adaptive-icon foreground: a 4x3 contribution grid with a folded "paper" corner -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#000000"
+        android:pathData="M30,28h40l8,8v44h-48z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M34,32h34l6,6v38h-40z" />
+    <path android:fillColor="#000000" android:pathData="M38,42h7v7h-7z" />
+    <path android:fillColor="#BBBBBB" android:pathData="M48,42h7v7h-7z" />
+    <path android:fillColor="#000000" android:pathData="M58,42h7v7h-7z" />
+    <path android:fillColor="#777777" android:pathData="M38,52h7v7h-7z" />
+    <path android:fillColor="#000000" android:pathData="M48,52h7v7h-7z" />
+    <path android:fillColor="#BBBBBB" android:pathData="M58,52h7v7h-7z" />
+    <path android:fillColor="#BBBBBB" android:pathData="M38,62h7v7h-7z" />
+    <path android:fillColor="#777777" android:pathData="M48,62h7v7h-7z" />
+    <path android:fillColor="#000000" android:pathData="M58,62h7v7h-7z" />
+</vector>

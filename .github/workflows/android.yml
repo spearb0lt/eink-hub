@@ -1,0 +1,54 @@
+name: android
+
+# Builds the E-ink Hub app and publishes the APK to the "app-latest" release.
+# Signing uses the same key as local builds (secrets EINKHUB_KEYSTORE_B64 / EINKHUB_KEYSTORE_PASS),
+# so a CI-built APK installs as an update over the one already on the reader.
+
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to update the app-latest release
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.EINKHUB_KEYSTORE_B64 != '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build signed release APK
+        working-directory: android
+        env:
+          KEYSTORE_B64: ${{ secrets.EINKHUB_KEYSTORE_B64 }}
+          EINKHUB_KEYSTORE_PASS: ${{ secrets.EINKHUB_KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export EINKHUB_KEYSTORE="$RUNNER_TEMP/release.jks"
+          else
+            echo "::warning::No signing secrets: APK is debug-signed (artifact only, not released)"
+          fi
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/eink-hub.apk"
+          rm -f "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: eink-hub-apk
+          path: ${{ runner.temp }}/eink-hub.apk
+      - name: Publish to the app-latest release
+        if: env.HAS_KEY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view app-latest >/dev/null 2>&1 || \
+            gh release create app-latest --title "E-ink Hub app (latest build)" \
+              --notes "Built automatically from android/. Install: adb install -r eink-hub.apk"
+          gh release upload app-latest "$RUNNER_TEMP/eink-hub.apk" --clobber

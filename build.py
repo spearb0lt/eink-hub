@@ -8,6 +8,7 @@ Outputs (in ./site):
   opds.xml                 OPDS catalog (browse/download the paper from KOReader manually)
   feeds.opml               the same feed list, for importing into an RSS app (Capy Reader)
   feed_config.lua          the same feed list, for KOReader's built-in News Downloader
+  data.json                everything above as data, for the E-ink Hub Android app (android/)
 
 Only the RSS-provided summary of each article is used (no article scraping).
 Runs with the standard library + feedparser.
@@ -153,6 +154,7 @@ def fetch_hn():
             "points": s.get("score", 0),
             "ncomments": s.get("descendants", 0),
             "by": s.get("by", ""),
+            "time": s.get("time"),
             "text": truncate(html_to_text(s.get("text", "")), 1500),
             "comments": cs,
             "hn_url": "https://news.ycombinator.com/item?id=%d" % s["id"],
@@ -432,6 +434,39 @@ def render_dashboard(g, hn, sections, errors):
                      CFG["github_user"], LIVE_JS % json.dumps(CFG["github_user"]))
 
 
+# ----------------------------------------------------------------- data.json (Android app)
+def build_data(g, hn, sections, errors):
+    """One JSON file with everything the app shows; it caches this for offline use."""
+    gh = None
+    if g:
+        gh = {k: g[k] for k in ("login", "name", "url", "followers", "repo_count", "stars", "forks", "commits_year",
+                                "prs_year", "issues_year", "contrib_year", "private_year", "streak", "longest")}
+        # calendar: one list per week of [date, count, level 0-4, weekday 0=Sun]
+        gh["weeks"] = [[[d["date"], d["contributionCount"], LEVEL.get(d["contributionLevel"], 0), d["weekday"]]
+                        for d in w["contributionDays"]] for w in g["weeks"]]
+        gh["repos"] = [{
+            "name": r["name"], "url": r["url"], "desc": r.get("description") or "",
+            "lang": (r.get("primaryLanguage") or {}).get("name") or "",
+            "stars": r["stargazerCount"], "forks": r["forkCount"],
+            "issues": r["issues"]["totalCount"], "prs": r["pullRequests"]["totalCount"],
+            "commits": r["commits"], "pushed": int(r["pushed"].timestamp()) if r["pushed"] else None,
+            "archived": r["isArchived"], "ci": r["ci"],
+        } for r in g["repos"]]
+    return {
+        "v": 1,
+        "built_at": NOW.isoformat(timespec="seconds"), "built_epoch": int(NOW.timestamp()),
+        "tz_label": TZ_LABEL, "utc_offset_minutes": CFG["utc_offset_minutes"],
+        "paper": {"file": EPUB_NAME, "url": "%s/daily/%s" % (CFG["site_url"], EPUB_NAME)},
+        "github": gh,
+        "hn": hn,
+        "sections": [{"name": name, "feeds": [{"title": title, "items": [{
+            "title": i["title"], "link": i["link"], "summary": i["summary"],
+            "ts": int(i["ts"].timestamp()) if i["ts"] else None} for i in items]} for title, items in feeds]}
+            for name, feeds in sections],
+        "errors": errors,
+    }
+
+
 # ----------------------------------------------------------------- EPUB
 EPUB_CSS = """
 body{font-family:serif;line-height:1.4;margin:0 2%}
@@ -585,6 +620,8 @@ def main():
         "url": "%s/daily/%s" % (CFG["site_url"], EPUB_NAME), "built_at": NOW.isoformat(timespec="seconds"),
     }, indent=1), encoding="utf-8")
     (OUT / "index.html").write_text(render_dashboard(g, hn, sections, errors), encoding="utf-8")
+    (OUT / "data.json").write_text(json.dumps(build_data(g, hn, sections, errors), ensure_ascii=False,
+                                              separators=(",", ":")), encoding="utf-8")
     (OUT / "opds.xml").write_text(build_opds(title), encoding="utf-8")
     (OUT / "feeds.opml").write_text(build_opml(), encoding="utf-8")
     (OUT / "feed_config.lua").write_text(build_feed_config(), encoding="utf-8")

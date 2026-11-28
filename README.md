@@ -12,8 +12,22 @@ A morning paper and a GitHub dashboard for a 6" Android e-ink reader (Onyx Boox 
 | `opds.xml` | OPDS catalog containing today's issue | KOReader → OPDS catalog |
 | `feeds.opml` | The feed list | Capy Reader (import) |
 | `feed_config.lua` | The feed list for KOReader's built-in News Downloader | KOReader |
+| `data.json` | Everything above as one JSON file (~70 KB) | The E-ink Hub Android app |
 
 `build.py` uses only the Python standard library plus `feedparser`. It uses only what each RSS feed publishes (title, summary, link); it never scrapes articles.
+
+## Android app (`android/`)
+
+A native Kotlin app (no third-party libraries, ~55 KB APK, Android 8+) that shows the same GitHub dashboard, Hacker News and feeds, and **keeps working offline**:
+
+- On open, it shows the last saved `data.json` right away, then refreshes in the background if online and the copy is over 15 minutes old. While it's on screen it refreshes every 30 minutes. A JobScheduler job refreshes hourly whenever the device is online.
+- The status line always says when the data was built and fetched, and whether you're offline.
+- HN stories open to their top comments, and feed items to their RSS summaries. Both are saved, so they're readable without Wi-Fi.
+- Contribution heatmap: tap a square for its date and count. Star, fork and follower counts are overlaid live from the public GitHub API on each refresh.
+- E-ink friendly: black on white, no animations or ripples, Page up/down buttons, no smooth scrolling.
+- **Paper** launches KOReader, where the `dailypaper` plugin fetches today's EPUB.
+
+Build: `cd android && ./gradlew assembleRelease` (JDK 17, Android SDK 35). Release signing reads `EINKHUB_KEYSTORE`, `EINKHUB_KEYSTORE_PASS` and `EINKHUB_KEY_ALIAS` from the environment. `.github/workflows/android.yml` builds on every change under `android/`. It publishes to the `app-latest` release only when the secrets `EINKHUB_KEYSTORE_B64` and `EINKHUB_KEYSTORE_PASS` are set, so CI APKs share the local signing key.
 
 ## Design choices for e-ink
 
