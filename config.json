@@ -8,6 +8,8 @@
   "dashboard_repos": 12,
   "feed_item_limit": 8,
   "feed_max_age_hours": 36,
+  "app_feed_item_limit": 100,
+  "app_feed_max_age_hours": 168,
   "sections": [
     {
       "name": "Tech",

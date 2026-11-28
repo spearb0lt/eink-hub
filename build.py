@@ -170,7 +170,8 @@ def fetch_feed(feed):
         log("feed", feed["title"], e)
         return feed["title"], [], str(e)
     d = feedparser.parse(raw)
-    cutoff = time.time() - CFG["feed_max_age_hours"] * 3600
+    # the app gets everything the feed published in the last week; the paper/dashboard take a slice
+    cutoff = time.time() - CFG.get("app_feed_max_age_hours", 168) * 3600
     items = []
     for e in d.entries:
         tt = e.get("published_parsed") or e.get("updated_parsed")
@@ -188,7 +189,7 @@ def fetch_feed(feed):
             "ts": dt.datetime.fromtimestamp(ts, TZ) if ts else None,
             "summary": truncate(html_to_text(body), 900),
         })
-        if len(items) >= CFG["feed_item_limit"]:
+        if len(items) >= CFG.get("app_feed_item_limit", 100):
             break
     return feed["title"], items, None
 
@@ -614,12 +615,16 @@ def main():
             log("github failed:", e)
             g = None
     log("hn stories:", len(hn), "| feed items:", sum(len(i) for _, fs in sections for _, i in fs), "| feed errors:", len(errors))
-    title = build_epub(OUT / "daily" / EPUB_NAME, hn, sections)
+    # Daily Paper + web dashboard: only the last feed_max_age_hours, at most feed_item_limit per feed
+    paper_cut = NOW - dt.timedelta(hours=CFG["feed_max_age_hours"])
+    paper = [(name, [(t, [i for i in items if i["ts"] is None or i["ts"] >= paper_cut][: CFG["feed_item_limit"]])
+                     for t, items in feeds]) for name, feeds in sections]
+    title = build_epub(OUT / "daily" / EPUB_NAME, hn, paper)
     (OUT / "daily" / "latest.json").write_text(json.dumps({
         "date": TODAY.isoformat(), "file": EPUB_NAME, "title": title,
         "url": "%s/daily/%s" % (CFG["site_url"], EPUB_NAME), "built_at": NOW.isoformat(timespec="seconds"),
     }, indent=1), encoding="utf-8")
-    (OUT / "index.html").write_text(render_dashboard(g, hn, sections, errors), encoding="utf-8")
+    (OUT / "index.html").write_text(render_dashboard(g, hn, paper, errors), encoding="utf-8")
     (OUT / "data.json").write_text(json.dumps(build_data(g, hn, sections, errors), ensure_ascii=False,
                                               separators=(",", ":")), encoding="utf-8")
     (OUT / "opds.xml").write_text(build_opds(title), encoding="utf-8")
