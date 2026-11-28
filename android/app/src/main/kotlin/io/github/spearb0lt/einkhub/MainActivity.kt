@@ -6,6 +6,8 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -50,6 +52,20 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * After the reader wakes, Wi-Fi reconnects a few seconds after this screen is already showing.
+     * Refresh the moment a network comes up instead of waiting for the next 30-minute tick.
+     */
+    private val netCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            handler.postDelayed({ refresh(force = false) }, 1500)
+        }
+
+        override fun onLost(network: Network) {
+            handler.postDelayed({ updateStatus() }, 500)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tab = getPreferences(MODE_PRIVATE).getInt("tab", 0).coerceIn(0, 2)
@@ -70,12 +86,14 @@ class MainActivity : Activity() {
         }
         updateStatus()
         handler.post(tick)
+        runCatching { getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(netCallback) }
     }
 
     override fun onPause() {
         super.onPause()
         Sync.listener = null
-        handler.removeCallbacks(tick)
+        handler.removeCallbacksAndMessages(null)
+        runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback) }
         getPreferences(MODE_PRIVATE).edit().putInt("tab", tab).apply()
     }
 
@@ -93,7 +111,10 @@ class MainActivity : Activity() {
             return
         }
         val last = Store.prefs(this).getLong("ok", 0)
-        if (!force && System.currentTimeMillis() - last < 15 * 60 * 1000L) return
+        if (!force && System.currentTimeMillis() - last < 15 * 60 * 1000L) {
+            updateStatus()
+            return
+        }
         if (!Sync.isRunning) Sync.startAsync(this)
         updateStatus(syncing = true)
     }
@@ -119,7 +140,7 @@ class MainActivity : Activity() {
         if (ok > 0) s.append(" · fetched ${clock(ok)} (${ago(ok)})")
         when {
             syncing -> s.append(" · refreshing…")
-            !Sync.isOnline(this) -> s.append(" · offline, showing saved copy")
+            !Sync.isOnline(this) -> s.append(if (h == null) " · offline" else " · offline, showing saved copy")
             fail > ok -> s.append(" · last refresh failed: ").append(p.getString("err", "?"))
         }
         status.text = s
