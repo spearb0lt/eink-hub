@@ -1,0 +1,44 @@
+{
+  "github_user": "spearb0lt",
+  "site_url": "https://spearb0lt.github.io/eink-hub",
+  "utc_offset_minutes": 330,
+  "timezone_label": "IST",
+  "hn_stories": 20,
+  "hn_comments_per_story": 3,
+  "dashboard_repos": 12,
+  "feed_item_limit": 8,
+  "feed_max_age_hours": 36,
+  "sections": [
+    {
+      "name": "Tech",
+      "feeds": [
+        {"title": "Ars Technica", "url": "https://feeds.arstechnica.com/arstechnica/index"},
+        {"title": "The Verge", "url": "https://www.theverge.com/rss/index.xml"},
+        {"title": "TechCrunch", "url": "https://techcrunch.com/feed/"},
+        {"title": "Lobsters", "url": "https://lobste.rs/rss"}
+      ]
+    },
+    {
+      "name": "AI & Research",
+      "feeds": [
+        {"title": "Hugging Face Blog", "url": "https://huggingface.co/blog/feed.xml"},
+        {"title": "MIT Technology Review", "url": "https://www.technologyreview.com/feed/"}
+      ]
+    },
+    {
+      "name": "World",
+      "feeds": [
+        {"title": "BBC World", "url": "https://feeds.bbci.co.uk/news/world/rss.xml"},
+        {"title": "NPR News", "url": "https://feeds.npr.org/1001/rss.xml"},
+        {"title": "Al Jazeera", "url": "https://www.aljazeera.com/xml/rss/all.xml"}
+      ]
+    },
+    {
+      "name": "India",
+      "feeds": [
+        {"title": "The Hindu", "url": "https://www.thehindu.com/news/national/feeder/default.rss"},
+        {"title": "The Indian Express", "url": "https://indianexpress.com/feed/"}
+      ]
+    }
+  ]
+}
