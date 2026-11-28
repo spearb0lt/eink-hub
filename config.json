@@ -37,7 +37,7 @@
       "name": "India",
       "feeds": [
         {"title": "The Hindu", "url": "https://www.thehindu.com/news/national/feeder/default.rss"},
-        {"title": "The Indian Express", "url": "https://indianexpress.com/feed/"}
+        {"title": "NDTV India", "url": "https://feeds.feedburner.com/ndtvnews-india-news"}
       ]
     }
   ]
