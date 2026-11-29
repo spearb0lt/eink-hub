@@ -12,6 +12,7 @@ A morning paper and a GitHub dashboard for a 6" Android e-ink reader (Onyx Boox 
 | `opds.xml` | OPDS catalog containing today's issue | KOReader → OPDS catalog |
 | `feeds.opml` | The original feeds, in folders | Any RSS reader (Capy Reader: import) |
 | `feeds-archive.opml` | The same folders, pointing at the archive feeds below | Any RSS reader (Capy Reader: import) |
+| `feeds-archive-labelled.opml` | `feeds-archive.opml` with " (archive)" added to every folder and feed name, for subscribing next to the original feeds | Capy Reader (import) |
 | `feeds/<source>.xml` | One RSS feed per source (and `feeds/hacker-news.xml`): everything the source lists now plus everything seen in the last `archive_days` days | Subscribed via `feeds-archive.opml` |
 | `archive.json` | The archive itself; each build reads the previous one from the live site | `build.py` |
 | `feed_config.lua` | The feed list for KOReader's built-in News Downloader | KOReader |
@@ -123,6 +124,8 @@ Build: `cd android && ./gradlew assembleRelease` (JDK 17, Android SDK 35). Relea
 - The KOReader plugin never turns on Wi-Fi by itself. It checks at most every 20 minutes, on start and on resume, and keeps the last 7 issues.
 
 ## Setup (fork it)
+
+The complete, step-by-step setup of everything (site, app, sleep screen, Capy Reader, KOReader, Kiwix, puzzles), with the exact settings used, is in **[docs/SETUP.md](docs/SETUP.md)**. The short version:
 
 1. Edit `config.json`: your GitHub user, `site_url`, your feeds and UTC offset.
 2. In repo Settings → Pages, set Source to **GitHub Actions**.

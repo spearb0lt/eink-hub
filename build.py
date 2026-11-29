@@ -787,9 +787,15 @@ def write_archive_feeds(archive):
                 [(r["title"], r["link"], archive_guid(r["key"]), r["ts"] or r["seen"], r["summary"]) for r in a["items"]]), encoding="utf-8")
             inner.append("<outline type='rss' text='%s' title='%s' xmlUrl='%s'/>" % (esc(f["title"]), esc(f["title"]), esc(furl)))
         outl.append("<outline text='%s' title='%s'>%s</outline>" % (esc(sec["name"]), esc(sec["name"]), "".join(inner)))
-    (OUT / "feeds-archive.opml").write_text(
-        "<?xml version='1.0' encoding='utf-8'?>\n<opml version='2.0'><head><title>eink-hub archive feeds (%s)</title></head>"
-        "<body>%s</body></opml>\n" % (esc(span), "".join(outl)), encoding="utf-8")
+    opml = ("<?xml version='1.0' encoding='utf-8'?>\n<opml version='2.0'><head><title>eink-hub archive feeds (%s)</title></head>"
+            "<body>%s</body></opml>\n" % (esc(span), "".join(outl)))
+    (OUT / "feeds-archive.opml").write_text(opml, encoding="utf-8")
+    # Same feeds with " (archive)" on every folder and feed name, for subscribing next to the original feeds
+    # without the two sets sharing folder names (readers such as Capy Reader create folders by name).
+    labelled = re.sub(r"<outline (type='rss' )?text='([^']*)' title='([^']*)'",
+                      lambda m: "<outline %stext='%s (archive)' title='%s (archive)'" % (m.group(1) or "", m.group(2), m.group(3)),
+                      opml)
+    (OUT / "feeds-archive-labelled.opml").write_text(labelled, encoding="utf-8")
     (OUT / "archive.json").write_text(json.dumps(archive, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
