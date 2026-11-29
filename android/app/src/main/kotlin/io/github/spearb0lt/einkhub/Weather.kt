@@ -31,10 +31,8 @@ class Place(val name: String, val region: String, val lat: Double, val lon: Doub
     }
 }
 
-class BoardStyle(
-    val align: Int, val details: Boolean, val hourly: Boolean, val daily: Boolean,
-    val clock24: Boolean, val dark: Boolean,
-) {
+/** The in-app Weather tab's look (the sleep screen and desk mode each have a [Layout]). */
+class BoardStyle(val align: Int, val clock24: Boolean) {
     /** Clock times like sunrise. */
     val hm get() = if (clock24) "HH:mm" else "h:mm a"
 
@@ -42,14 +40,22 @@ class BoardStyle(
     val hourLabel get() = if (clock24) "HH:mm" else "h a"
 }
 
-class Hour(val time: Long, val temp: Double, val pop: Int, val code: Int, val isDay: Boolean)
+/** One forecast hour. Missing values are NaN (numbers) or -1 (percentages). */
+class Hour(
+    val time: Long, val temp: Double, val pop: Int, val code: Int, val isDay: Boolean,
+    val feels: Double = Double.NaN, val humidity: Int = -1, val precip: Double = Double.NaN,
+    val wind: Double = Double.NaN, val uv: Double = Double.NaN, val cloud: Int = -1,
+)
 
 class DayW(
     val time: Long, val code: Int, val max: Double, val min: Double, val pop: Int,
     val sunrise: Long, val sunset: Long, val uv: Double,
+    val precipSum: Double = Double.NaN, val windMax: Double = Double.NaN,
 )
 
 class Weather(
+    /** Saved-data version (see WeatherSync.DATA_VERSION); older copies lack some hourly fields. */
+    val version: Int,
     val place: Place,
     val fahrenheit: Boolean,
     /** When this copy was downloaded (ms). */
@@ -63,6 +69,7 @@ class Weather(
     val zone: ZoneOffset get() = ZoneOffset.ofTotalSeconds(offset)
     val tempUnit get() = if (fahrenheit) "°F" else "°C"
     val windUnit get() = if (fahrenheit) "mph" else "km/h"
+    val precipUnit get() = if (fahrenheit) "in" else "mm"
 
     /** Hours from the current one onwards; older ones are dropped so a stale copy never shows past hours. */
     fun upcomingHours(now: Long, n: Int): List<Hour> = hours.filter { it.time + 3600 > now / 1000 }.take(n)
@@ -113,15 +120,10 @@ object WeatherStore {
     /** How the board (Weather tab, desk mode, sleep screen) looks. */
     fun style(ctx: Context): BoardStyle {
         val p = prefs(ctx)
-        return BoardStyle(
-            align = p.getInt("align", ALIGN_CENTER),
-            details = p.getBoolean("show_details", true),
-            hourly = p.getBoolean("show_hourly", true),
-            daily = p.getBoolean("show_daily", true),
-            clock24 = p.getBoolean("clock24", true),
-            dark = p.getBoolean("dark", false),
-        )
+        return BoardStyle(align = p.getInt("align", ALIGN_CENTER), clock24 = clock24(ctx))
     }
+
+    fun clock24(ctx: Context) = prefs(ctx).getBoolean("clock24", true)
 
     /**
      * Automatic refresh (on open, on reconnect, every 30 min on screen, hourly job). Off = only the
@@ -168,6 +170,7 @@ object WeatherParse {
         val ht = h?.optJSONArray("time")
         val dt = d?.optJSONArray("time")
         return Weather(
+            version = saved.optInt("v", 1),
             place = Place.fromJson(saved.getJSONObject("place")),
             fahrenheit = saved.optBoolean("fahrenheit"),
             fetchedAt = saved.optLong("fetched"),
@@ -186,6 +189,12 @@ object WeatherParse {
                     ht.longs(i), h!!.optJSONArray("temperature_2m").doubles(i),
                     h.optJSONArray("precipitation_probability").ints(i), h.optJSONArray("weather_code").ints(i),
                     h.optJSONArray("is_day").ints(i) != 0,
+                    feels = h.optJSONArray("apparent_temperature").doubles(i),
+                    humidity = h.optJSONArray("relative_humidity_2m").ints(i),
+                    precip = h.optJSONArray("precipitation").doubles(i),
+                    wind = h.optJSONArray("wind_speed_10m").doubles(i),
+                    uv = h.optJSONArray("uv_index").doubles(i),
+                    cloud = h.optJSONArray("cloud_cover").ints(i),
                 )
             },
             days = (0 until (dt?.length() ?: 0)).map { i ->
@@ -195,6 +204,8 @@ object WeatherParse {
                     d.optJSONArray("precipitation_probability_max").ints(i),
                     d.optJSONArray("sunrise").longs(i), d.optJSONArray("sunset").longs(i),
                     d.optJSONArray("uv_index_max").doubles(i),
+                    precipSum = d.optJSONArray("precipitation_sum").doubles(i),
+                    windMax = d.optJSONArray("wind_speed_10m_max").doubles(i),
                 )
             },
         )
@@ -214,10 +225,14 @@ object WeatherSync {
         Thread { run(app) }.start()
     }
 
-    /** True if the saved copy is missing, older than [maxAgeMs], or for another place/unit. */
+    /** Bumped when the request asks for new fields, so an older saved copy is refetched once. */
+    const val DATA_VERSION = 2
+
+    /** True if the saved copy is missing, older than [maxAgeMs], from an older app, or for another place/unit. */
     fun isStale(ctx: Context, maxAgeMs: Long): Boolean {
         val p = WeatherStore.place(ctx) ?: return false
         val w = WeatherStore.load(ctx) ?: return true
+        if (w.version < DATA_VERSION) return true
         return !w.place.same(p) || w.fahrenheit != WeatherStore.fahrenheit(ctx) ||
             System.currentTimeMillis() - w.fetchedAt > maxAgeMs
     }
@@ -236,12 +251,14 @@ object WeatherSync {
             val url = "https://api.open-meteo.com/v1/forecast" +
                 "?latitude=${place.lat}&longitude=${place.lon}" +
                 "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m" +
-                "&hourly=temperature_2m,precipitation_probability,weather_code,is_day" +
-                "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max" +
+                "&hourly=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation_probability,precipitation," +
+                "weather_code,wind_speed_10m,uv_index,cloud_cover,is_day" +
+                "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum," +
+                "wind_speed_10m_max,sunrise,sunset,uv_index_max" +
                 "&timezone=auto&timeformat=unixtime&forecast_days=16&forecast_hours=72" +
-                (if (f) "&temperature_unit=fahrenheit&wind_speed_unit=mph" else "")
+                (if (f) "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch" else "")
             val api = JSONObject(get(url))
-            val saved = JSONObject().put("place", place.toJson()).put("fahrenheit", f)
+            val saved = JSONObject().put("v", DATA_VERSION).put("place", place.toJson()).put("fahrenheit", f)
                 .put("fetched", System.currentTimeMillis()).put("api", api)
             val w = WeatherParse.parse(saved) // validate before replacing the saved copy
             Store.write(ctx, WeatherStore.FILE, saved.toString())
@@ -334,6 +351,16 @@ object Wmo {
 
 object Fmt {
     fun temp(v: Double) = if (v.isNaN()) "–" else "${Math.round(v)}°"
+    fun pct(v: Int) = if (v < 0) "–" else "$v%"
+    fun num(v: Double) = if (v.isNaN()) "–" else Math.round(v).toString()
+
+    /** Rain amounts: one decimal below 10, whole numbers above. */
+    fun amount(v: Double) = when {
+        v.isNaN() -> "–"
+        v == 0.0 -> "0"
+        v < 10 -> String.format(Locale.US, "%.1f", v)
+        else -> Math.round(v).toString()
+    }
 
     fun compass(deg: Int): String {
         if (deg < 0) return ""

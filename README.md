@@ -41,6 +41,20 @@ The **Weather** tab gets its data directly from [Open-Meteo](https://open-meteo.
   - Choose a 24-hour or 12-hour clock.
   - Choose a light or dark board.
   - Details appear as captioned cells: feels like, humidity, wind, UV, high, low, sunrise, sunset.
+- **Layout editors (app 1.4):** *Settings › Look › Lock screen layout* and *Desk layout* are separate. Each has a live preview pinned above the options; tap the preview for full size.
+  - **Sections:** show or hide each one and reorder it with ▲▼: Now, Details, Hourly, Rest of today, Days.
+  - **Now:** temperature left, centre or right. Show or hide the condition text.
+  - **Details:** any of feels like, humidity, wind, UV, high, low, sunrise, sunset, rain chance and rain total for today.
+  - **Hourly:** 3–24 h ahead, one entry every 1, 2 or 3 h.
+    - Fields: icon, temperature, feels like, humidity, rain %, rain amount, wind, UV, cloud.
+    - *Columns:* values stacked under each hour. Sizes shrink and rows hold up to 9 columns, so all requested hours fit.
+    - *Table:* a row per hour and a column per field. Rows get shorter to fit; if that isn't enough, the hours split into two tables side by side (up to 5 fields).
+    - *Graph:* a temperature line, feels-like as a dashed line, rain-chance bars and icons. Humidity, rain amount, wind, UV and cloud each get a labelled value row under the hours.
+  - **Rest of today:** morning, afternoon, evening and tonight. Each shows the worst weather, the temperature range and the highest rain chance.
+  - **Days:** 1–10 days, starting today or tomorrow. 1 starting today shows only today.
+    - Fields: icon, condition, high/low, rain %, rain amount, wind, sunrise/sunset, UV.
+  - **Page:** light or dark, date on or off, footer on or off. Desk mode also has a large, small or no clock.
+  - Anything that doesn't fit is shortened or left off; the preview shows the result.
 - **Updates:** *Automatic*, or *Only on Refresh*. The app never switches Wi-Fi on; it only uses a connection that's already up. A **Wi-Fi settings** button opens Android's Wi-Fi panel.
 - **Desk mode:** a full-screen clock and weather board. By default the reader sleeps on its normal timeout. You can set **Keep awake** to *while charging* or *always*.
 - **Sleep screen:** after each fetch the app redraws `Pictures/00-eink-weather.png` at screen size.

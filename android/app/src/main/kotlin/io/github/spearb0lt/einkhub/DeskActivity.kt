@@ -26,7 +26,8 @@ import android.widget.Toast
 class DeskActivity : Activity() {
     private lateinit var board: View
     private var wx: Weather? = null
-    private lateinit var style: BoardStyle
+    private lateinit var lay: Layout
+    private var clock24 = true
     private val handler = Handler(Looper.getMainLooper())
 
     /** Redraw just after each minute boundary so the clock stays right. */
@@ -60,11 +61,7 @@ class DeskActivity : Activity() {
         super.onCreate(savedInstanceState)
         board = object : View(this) {
             override fun onDraw(c: Canvas) {
-                Board.draw(
-                    c, width, height, wx, System.currentTimeMillis(),
-                    WeatherStore.hours(context), WeatherStore.days(context), clock = true,
-                    footer = footer(), place = WeatherStore.place(context), st = style,
-                )
+                Board.draw(c, width, height, wx, System.currentTimeMillis(), lay, clock24, footer(), WeatherStore.place(context))
             }
         }
         board.setOnClickListener { refresh(force = true) }
@@ -74,9 +71,10 @@ class DeskActivity : Activity() {
     override fun onResume() {
         super.onResume()
         wx = WeatherStore.load(this)
-        style = WeatherStore.style(this)
+        lay = Layout.load(this, Layout.DESK)
+        clock24 = WeatherStore.clock24(this)
         // dark board: draw normally, invert the whole view through a layer paint
-        if (style.dark) board.setLayerType(View.LAYER_TYPE_HARDWARE, Paint().apply { colorFilter = Board.invert })
+        if (lay.dark) board.setLayerType(View.LAYER_TYPE_HARDWARE, Paint().apply { colorFilter = Board.invert })
         else board.setLayerType(View.LAYER_TYPE_NONE, null)
         WeatherSync.listener = { ok ->
             if (ok) wx = WeatherStore.load(this)

@@ -43,6 +43,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var scroll: ScrollView
     private lateinit var content: LinearLayout
+    private lateinit var pinned: LinearLayout
+    private var previewBmp: android.graphics.Bitmap? = null
     private val tabs = ArrayList<TextView>()
 
     private var hub: Hub? = null
@@ -227,6 +229,14 @@ class MainActivity : Activity() {
         }
         root.addView(tabRow)
 
+        // layout editors pin a live preview here so it stays visible while you scroll the options
+        pinned = LinearLayout(this).apply {
+            visibility = View.GONE
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, px(6), 0, px(6))
+        }
+        root.addView(pinned)
+
         scroll = ScrollView(this).apply {
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalFadingEdgeEnabled = false
@@ -295,6 +305,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ list pages
 
     private fun renderList(keepScroll: Boolean = false) {
+        unpin()
         content.removeAllViews()
         styleTabs()
         val h = hub
@@ -531,21 +542,21 @@ class MainActivity : Activity() {
         add(tv("All 16 days and 72 hours are saved on each refresh, so the forecast keeps going for days without Wi-Fi.", 12.5f), top = 6)
 
         heading("Look")
-        add(tv("Big temperature", 14f, bold = true), top = 2)
+        add(tv("Lock screen and Desk mode each have their own layout: sections and their order, hourly rows, " +
+            "days, fields, colours. Each editor shows a live preview.", 13.5f), top = 2)
+        val editors = LinearLayout(this)
+        editors.addView(button("Lock screen layout ›") { openLayout(Layout.SLEEP) },
+            LinearLayout.LayoutParams(0, px(48), 1f).apply { marginEnd = px(6) })
+        editors.addView(button("Desk layout ›") { openLayout(Layout.DESK) }, LinearLayout.LayoutParams(0, px(48), 1f))
+        add(editors, top = 8)
+        add(tv("Weather tab: big temperature", 14f, bold = true), top = 12)
         add(choices(listOf("Left" to WeatherStore.ALIGN_LEFT, "Centre" to WeatherStore.ALIGN_CENTER, "Right" to WeatherStore.ALIGN_RIGHT),
             WeatherStore.style(this).align) {
-            WeatherStore.set(this, "align", it); redrawSleepImage(); openWeatherSettings(keep = true)
+            WeatherStore.set(this, "align", it); openWeatherSettings(keep = true)
         }, top = 4)
-        add(tv("Show on sleep screen and desk (tap to toggle)", 14f, bold = true), top = 10)
-        add(toggles(listOf("Details" to "show_details", "Hourly" to "show_hourly", "Daily" to "show_daily")), top = 4)
-        add(tv("Hiding a section leaves room for more forecast days.", 12.5f), top = 4)
-        add(tv("Clock", 14f, bold = true), top = 10)
-        add(choices(listOf("24-hour" to 1, "12-hour" to 0), if (WeatherStore.style(this).clock24) 1 else 0) {
+        add(tv("Clock (everywhere)", 14f, bold = true), top = 10)
+        add(choices(listOf("24-hour" to 1, "12-hour" to 0), if (WeatherStore.clock24(this)) 1 else 0) {
             WeatherStore.set(this, "clock24", it == 1); redrawSleepImage(); openWeatherSettings(keep = true)
-        }, top = 4)
-        add(tv("Sleep screen and desk colours", 14f, bold = true), top = 10)
-        add(choices(listOf("Light" to 0, "Dark" to 1), if (WeatherStore.style(this).dark) 1 else 0) {
-            WeatherStore.set(this, "dark", it == 1); redrawSleepImage(); openWeatherSettings(keep = true)
         }, top = 4)
 
         heading("Updates")
@@ -576,6 +587,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, px(44), 1f).apply { marginEnd = px(6) })
         row.addView(button("BOOX wallpapers") { openBooxWallpapers() }, LinearLayout.LayoutParams(0, px(44), 1f))
         add(row, top = 8)
+        add(button("Edit lock screen layout ›") { openLayout(Layout.SLEEP) }, top = 8, h = px(44))
 
         heading("Desk mode")
         add(tv("Keep the reader awake while Desk mode is open", 14f, bold = true), top = 2)
@@ -584,7 +596,183 @@ class MainActivity : Activity() {
             WeatherStore.set(this, "keep_awake", it); openWeatherSettings(keep = true)
         }, top = 4)
         add(tv("Off follows the reader's own sleep timeout. Desk mode redraws the clock each minute and the weather every 30 minutes.", 12.5f), top = 6)
-        add(button("Open Desk mode") { startActivity(Intent(this, DeskActivity::class.java)) }, top = 10, h = px(44))
+        val deskRow = LinearLayout(this)
+        deskRow.addView(button("Open Desk mode") { startActivity(Intent(this, DeskActivity::class.java)) },
+            LinearLayout.LayoutParams(0, px(44), 1f).apply { marginEnd = px(6) })
+        deskRow.addView(button("Desk layout ›") { openLayout(Layout.DESK) }, LinearLayout.LayoutParams(0, px(44), 1f))
+        add(deskRow, top = 10)
+    }
+
+    // ------------------------------------------------------------------ layout editor
+
+    private fun openLayout(profile: String, keep: Boolean = false): Unit = showDetail(keep) {
+        val lay = Layout.load(this, profile)
+        val desk = lay.isDesk
+        fun save() {
+            lay.save(this)
+            if (!desk) redrawSleepImage()
+            openLayout(profile, keep = true)
+        }
+        pinPreview(lay)
+        add(tv(if (desk) "Desk layout" else "Lock screen layout", 21f, bold = true, serif = true), top = 8)
+        add(tv((if (desk) "Shown by Desk mode." else "Drawn onto the BOOX sleep screen after each refresh and after every change here.") +
+            " Anything that doesn't fit is shortened or left off; the preview shows exactly what you get.", 12.5f), top = 4)
+
+        heading("Sections, top to bottom")
+        add(tv("Tap a name to show or hide it; arrows change the order.", 12.5f), top = 2)
+        for ((i, sec) in lay.order.withIndex()) {
+            val on = sec in lay.enabled
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            row.addView(button((if (on) "✓  " else "") + sec.title) {
+                if (on) lay.enabled.remove(sec) else lay.enabled.add(sec); save()
+            }.apply { inverted(on) }, LinearLayout.LayoutParams(0, px(42), 1f))
+            row.addView(button("▲") { lay.move(sec, -1); save() }.apply { isEnabled = i > 0; alpha = if (i > 0) 1f else 0.3f },
+                LinearLayout.LayoutParams(px(50), px(42)).apply { marginStart = px(6) })
+            row.addView(button("▼") { lay.move(sec, 1); save() }.apply { isEnabled = i < lay.order.size - 1; alpha = if (i < lay.order.size - 1) 1f else 0.3f },
+                LinearLayout.LayoutParams(px(50), px(42)).apply { marginStart = px(6) })
+            add(row, top = 6)
+        }
+
+        heading("Now")
+        add(tv("Big temperature", 14f, bold = true), top = 2)
+        add(choices(listOf("Left" to WeatherStore.ALIGN_LEFT, "Centre" to WeatherStore.ALIGN_CENTER, "Right" to WeatherStore.ALIGN_RIGHT), lay.align) {
+            lay.align = it; save()
+        }, top = 4)
+        add(tv("Condition text (e.g. \"Partly cloudy\")", 14f, bold = true), top = 10)
+        add(choices(listOf("Show" to 1, "Hide" to 0), if (lay.condition) 1 else 0) { lay.condition = it == 1; save() }, top = 4)
+
+        heading("Details")
+        add(tv("Pick the cells to show (up to 4 per row).", 12.5f), top = 2)
+        add(multi(Cell.values().map { it.title to (it in lay.cells) }, 3) { i ->
+            val c = Cell.values()[i]
+            if (c in lay.cells) lay.cells.remove(c) else lay.cells.add(c); save()
+        }, top = 4)
+
+        heading("Hourly")
+        add(tv("Style", 14f, bold = true), top = 2)
+        add(choices(HStyle.values().map { it.title to it.ordinal }, lay.hstyle.ordinal) { lay.hstyle = HStyle.values()[it]; save() }, top = 4)
+        add(tv("How far ahead", 14f, bold = true), top = 10)
+        add(choices(listOf(3, 6, 9, 12, 18, 24).map { "$it h" to it }, lay.hours) { lay.hours = it; save() }, top = 4)
+        add(tv("One entry every", 14f, bold = true), top = 10)
+        add(choices(listOf(1, 2, 3).map { "$it h" to it }, lay.step) { lay.step = it; save() }, top = 4)
+        add(tv("Show for each hour", 14f, bold = true), top = 10)
+        add(multi(HField.values().map { it.title to (it in lay.hfields) }, 3) { i ->
+            val f = HField.values()[i]
+            if (f in lay.hfields) lay.hfields.remove(f) else lay.hfields.add(f); save()
+        }, top = 4)
+        add(tv(when (lay.hstyle) {
+            HStyle.STRIP -> "Columns: values stacked under each hour. Shrinks and uses up to 9 columns per row so all hours fit."
+            HStyle.TABLE -> "Table: one row per hour, a column per field. Rows get shorter to fit; if needed the hours split into two tables side by side (up to 5 fields)."
+            HStyle.GRAPH -> "Graph: temperature line (feels-like dashed), rain-chance bars, icons, and a value row under the hours for humidity, rain amount, wind, UV and cloud."
+        } + " Entries: ${(lay.hours + lay.step - 1) / lay.step}.", 12.5f), top = 6)
+
+        heading("Rest of today")
+        add(tv("Morning, afternoon, evening and tonight (after midnight): the worst weather, temperature range and highest rain chance of each part still ahead. " +
+            "Turn it on in Sections above.", 12.5f), top = 2)
+
+        heading("Days")
+        add(tv("Start with", 14f, bold = true), top = 2)
+        add(choices(listOf("Today" to 1, "Tomorrow" to 0), if (lay.fromToday) 1 else 0) { lay.fromToday = it == 1; save() }, top = 4)
+        add(tv("How many days", 14f, bold = true), top = 10)
+        add(choices(listOf(1, 2, 3, 4, 5, 7, 10).map { it.toString() to it }, lay.days) { lay.days = it; save() }, top = 4)
+        add(tv("1 with \"Today\" shows only today. To show no days, hide Days in Sections.", 12.5f), top = 4)
+        add(tv("Show for each day", 14f, bold = true), top = 10)
+        add(multi(DField.values().map { it.title to (it in lay.dfields) }, 3) { i ->
+            val f = DField.values()[i]
+            if (f in lay.dfields) lay.dfields.remove(f) else lay.dfields.add(f); save()
+        }, top = 4)
+
+        heading("Page")
+        add(tv("Colours", 14f, bold = true), top = 2)
+        add(choices(listOf("Light" to 0, "Dark" to 1), if (lay.dark) 1 else 0) { lay.dark = it == 1; save() }, top = 4)
+        if (desk) {
+            add(tv("Clock", 14f, bold = true), top = 10)
+            add(choices(listOf("Large" to 2, "Small" to 1, "Off" to 0), lay.clock) { lay.clock = it; save() }, top = 4)
+        }
+        add(tv(if (desk) "Date next to the place (when the clock is off)" else "Date next to the place", 14f, bold = true), top = 10)
+        add(choices(listOf("Show" to 1, "Hide" to 0), if (lay.showDate) 1 else 0) { lay.showDate = it == 1; save() }, top = 4)
+        add(tv("Footer line (update time" + (if (desk) ", tap hint)" else ", \"press power to wake\")"), 14f, bold = true), top = 10)
+        add(choices(listOf("Show" to 1, "Hide" to 0), if (lay.footer) 1 else 0) { lay.footer = it == 1; save() }, top = 4)
+
+        add(button("Reset this layout to defaults") {
+            Layout.reset(this, profile)
+            if (!desk) redrawSleepImage()
+            openLayout(profile, keep = true)
+        }, top = 18, h = px(44))
+        if (desk) add(button("Open Desk mode") { startActivity(Intent(this, DeskActivity::class.java)) }, top = 8, h = px(44))
+    }
+
+    /** Shows a live preview of [lay] above the scrolling options. Tap it for full size. */
+    private fun pinPreview(lay: Layout) {
+        val (w, h) = SleepImage.screenSize(this)
+        val bmp = SleepImage.renderPreview(this, WeatherStore.load(this), lay)
+        val old = previewBmp
+        previewBmp = bmp
+        pinned.removeAllViews()
+        pinned.visibility = View.VISIBLE
+        val ivH = px(236)
+        val iv = android.widget.ImageView(this).apply {
+            setImageBitmap(bmp)
+            scaleType = android.widget.ImageView.ScaleType.FIT_XY
+            background = box(Color.WHITE)
+            setPadding(px(2), px(2), px(2), px(2))
+            setOnClickListener { fullPreview(bmp) }
+        }
+        pinned.addView(iv, LinearLayout.LayoutParams(ivH * w / h, ivH))
+        val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(12), 0, 0, 0) }
+        side.addView(tv("Preview", 17f, bold = true, serif = true))
+        side.addView(tv(if (lay.isDesk) "Desk mode, with the clock as it will look." else
+            "Exactly what the sleep screen shows (redrawn after each change).", 13f).apply { setPadding(0, px(4), 0, 0) })
+        if (wx == null) side.addView(tv("No weather saved yet, so the preview is empty. Refresh once online.", 13f).apply { setPadding(0, px(6), 0, 0) })
+        side.addView(button("Full size") { fullPreview(bmp) }, LinearLayout.LayoutParams(MATCH_PARENT, px(42)).apply { topMargin = px(10) })
+        pinned.addView(side, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (old != null && old !== bmp) handler.post { if (!old.isRecycled && old !== previewBmp) old.recycle() }
+    }
+
+    private fun unpin() {
+        if (!::pinned.isInitialized) return
+        pinned.removeAllViews()
+        pinned.visibility = View.GONE
+        previewBmp?.let { b -> previewBmp = null; handler.post { if (!b.isRecycled) b.recycle() } }
+    }
+
+    private fun fullPreview(bmp: android.graphics.Bitmap) {
+        if (bmp.isRecycled) return
+        val d = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val iv = android.widget.ImageView(this).apply {
+            setImageBitmap(bmp)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.WHITE)
+            setOnClickListener { d.dismiss() }
+        }
+        d.setContentView(iv)
+        d.show()
+        toast("Tap to close")
+    }
+
+    /** Several independent on/off buttons in rows of [cols]; "on" is drawn inverted. */
+    private fun multi(opts: List<Pair<String, Boolean>>, cols: Int, onToggle: (Int) -> Unit): View {
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        opts.withIndex().chunked(cols).forEachIndexed { r, chunk ->
+            val row = LinearLayout(this)
+            for (j in 0 until cols) {
+                val item = chunk.getOrNull(j)
+                val lp = LinearLayout.LayoutParams(0, px(42), 1f).apply { if (j > 0) marginStart = px(6) }
+                if (item == null) {
+                    row.addView(View(this), lp)
+                    continue
+                }
+                val (i, opt) = item
+                row.addView(button(opt.first) { onToggle(i) }.apply { inverted(opt.second); setPadding(px(2), 0, px(2), 0); textSize = 13.5f }, lp)
+            }
+            grid.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { if (r > 0) topMargin = px(6) })
+        }
+        return grid
+    }
+
+    private fun TextView.inverted(on: Boolean) {
+        background = box(if (on) Color.BLACK else Color.WHITE)
+        setTextColor(if (on) Color.WHITE else Color.BLACK)
     }
 
     private fun openPlaceSearch(): Unit = showDetail {
@@ -689,23 +877,6 @@ class MainActivity : Activity() {
         return row
     }
 
-    /** Independent on/off buttons for boolean settings; "on" is drawn inverted. */
-    private fun toggles(opts: List<Pair<String, String>>): View {
-        val row = LinearLayout(this)
-        val p = WeatherStore.prefs(this)
-        opts.forEachIndexed { i, (label, key) ->
-            val on = p.getBoolean(key, true)
-            val b = button(label) {
-                WeatherStore.set(this, key, !on); redrawSleepImage(); openWeatherSettings(keep = true)
-            }.apply {
-                background = box(if (on) Color.BLACK else Color.WHITE)
-                setTextColor(if (on) Color.WHITE else Color.BLACK)
-            }
-            row.addView(b, LinearLayout.LayoutParams(0, px(42), 1f).apply { if (i > 0) marginStart = px(6) })
-        }
-        return row
-    }
-
     /** Opens Android's Wi-Fi panel/settings so you switch Wi-Fi on yourself. */
     private fun openWifiSettings() {
         val panel = if (Build.VERSION.SDK_INT >= 29) Intent(Settings.Panel.ACTION_WIFI) else null
@@ -742,6 +913,7 @@ class MainActivity : Activity() {
         val y = if (keepScroll && inDetail) scroll.scrollY else 0
         if (!inDetail) tabScroll[tab] = scroll.scrollY
         inDetail = true
+        unpin()
         content.removeAllViews()
         styleTabs()
         add(button("‹  Back") { onBackPressedCompat() }.apply { gravity = Gravity.CENTER }, top = 2, w = WRAP_CONTENT, h = px(40))
