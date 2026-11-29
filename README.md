@@ -10,11 +10,27 @@ A morning paper and a GitHub dashboard for a 6" Android e-ink reader (Onyx Boox 
 | `daily/daily-paper-YYYY-MM-DD.epub` | Daily Paper: the top 20 HN stories with their top comments, then every configured feed's items with summaries | KOReader + the `dailypaper` plugin |
 | `daily/latest.json` | Pointer to today's EPUB | `dailypaper.koplugin` |
 | `opds.xml` | OPDS catalog containing today's issue | KOReader → OPDS catalog |
-| `feeds.opml` | The feed list | Capy Reader (import) |
+| `feeds.opml` | The original feeds, in folders | Any RSS reader (Capy Reader: import) |
+| `feeds-archive.opml` | The same folders, pointing at the archive feeds below | Any RSS reader (Capy Reader: import) |
+| `feeds/<source>.xml` | One RSS feed per source (and `feeds/hacker-news.xml`): everything the source lists now plus everything seen in the last `archive_days` days | Subscribed via `feeds-archive.opml` |
+| `archive.json` | The archive itself; each build reads the previous one from the live site | `build.py` |
 | `feed_config.lua` | The feed list for KOReader's built-in News Downloader | KOReader |
 | `data.json` | Everything above as one JSON file (~70 KB) | The E-ink Hub Android app |
 
 `build.py` uses only the Python standard library plus `feedparser`. It uses only what each RSS feed publishes (title, summary, link); it never scrapes articles.
+
+## News archive and RSS readers (Capy Reader)
+
+A feed only lists its latest items; The Verge and NPR list just 10. An RSS reader therefore misses whatever came and went while it wasn't refreshing, for example while the e-reader slept. Two ways to subscribe:
+
+- **`feeds.opml`, the original feeds.** The reader fetches each publisher directly and gets only what it lists at refresh time.
+- **`feeds-archive.opml`, the archive feeds.** Each hourly build reads the previous `archive.json` from the live site, adds every item the feeds list now, and drops items older than `archive_days` (default **30**; `0` keeps everything). It then writes `feeds/<source>.xml`.
+  - A reader subscribed to these gets everything from the last 30 days, even after days offline.
+  - Hacker News gets an archive feed of every story that reached the top `hn_stories`, with its latest points and comment count.
+- **Safety:** if a build can't read the previous archive for any reason other than a 404 (the very first run), it stops. GitHub Pages then keeps serving the last good site, so the archive never gets reset by accident. Set `ARCHIVE_FRESH=1` to start over on purpose.
+- **App and web page:** `data.json` carries the same combined set (current items plus archive), so they show it too. The Daily Paper and the static digest still use the 36 h / 8-per-feed slice.
+
+In **Capy Reader**: *Settings › Import › Import from File*, then pick one of the two OPML files; both keep the folders (Hacker News, Tech, AI & Research, World, India). To keep history on the reader too, set *Keep read articles* to 1 month or Forever. Browse a folder or a single feed from the side menu, filter by *Unread / Today / Starred*, and use *Search articles*. Searches can be saved.
 
 ## Web page (`index.html` + `web/hub.js`)
 

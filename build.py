@@ -16,6 +16,7 @@ Runs with the standard library + feedparser.
 import calendar
 import concurrent.futures as cf
 import datetime as dt
+import email.utils
 import html
 import json
 import os
@@ -453,7 +454,8 @@ def render_dashboard(g, hn, sections, errors):
 <section id="hn"><h2>Hacker News</h2><div id="hn-app"></div><ol id="hn-static">%s</ol></section>
 <section id="news"><h2>News</h2><div id="news-app"></div><div id="news-static">%s</div></section>
 <div class="foot">
-<p><a href="daily/%s">Today's Daily Paper (EPUB)</a> · <a href="opds.xml">OPDS</a> · <a href="feeds.opml">OPML</a></p>
+<p><a href="daily/%s">Today's Daily Paper (EPUB)</a> · <a href="opds.xml">OPDS</a> ·
+<a href="feeds.opml">OPML (original feeds)</a> · <a href="feeds-archive.opml">OPML (archive feeds)</a></p>
 %s<p>Reloads every 30 min while idle. Built by GitHub Actions · <a href="https://github.com/%s/eink-hub">source</a></p>
 </div>
 </div>
@@ -629,10 +631,165 @@ def build_feed_config():
     return "\n".join(lines) + "\n"
 
 
+# ----------------------------------------------------------------- news archive (archive feeds for RSS readers)
+# Feeds only list their latest items (The Verge and NPR: 10). Each hourly build merges what the feeds list
+# now into the archive published by the previous build and drops items older than archive_days, so a reader
+# subscribed to the archive feeds (feeds-archive.opml) gets everything, even after days offline.
+# The archive lives on the published site (archive.json): no commits, no external storage.
+
+def slug(s):
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-") or "feed"
+
+
+def feed_slugs():
+    """Stable file name per configured feed: feeds/<slug>.xml (deduplicated if two titles collide)."""
+    out, used = {}, set()
+    for sec in CFG["sections"]:
+        for f in sec["feeds"]:
+            s = base = slug(f["title"])
+            n = 2
+            while s in used:
+                s = "%s-%d" % (base, n)
+                n += 1
+            used.add(s)
+            out[f["url"]] = s
+    return out
+
+
+def load_archive():
+    """The archive the previous build published. 404 = first build with an archive: start empty.
+    Any other failure stops the build, so a deploy can never replace a good archive with an empty one
+    (GitHub Pages then keeps serving the last good site)."""
+    if os.environ.get("ARCHIVE_FRESH") == "1":
+        log("archive: ARCHIVE_FRESH=1, starting empty")
+        return {}
+    url = "%s/archive.json?t=%d" % (CFG["site_url"], int(time.time()))
+    last = None
+    for i in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.loads(r.read())
+            if data.get("v") != 1:
+                raise ValueError("unknown archive version %r" % data.get("v"))
+            return data
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                log("archive: none published yet, starting empty")
+                return {}
+            last = e
+        except Exception as e:  # network trouble or a damaged file
+            last = e
+        time.sleep(3 * (i + 1))
+    raise SystemExit("archive: could not read %s (%s); stopping so the published archive is kept" % (url, last))
+
+
+def _when(it):
+    """Age reference: the item's own date, else when the build first saw it."""
+    return it["ts"] or it["seen"]
+
+
+def merge_archive(sections, hn, prev):
+    """Returns (sections with every current + archived item, hn archive items, archive dict to publish)."""
+    keep = CFG.get("archive_days", 30)
+    now = int(NOW.timestamp())
+    cutoff = now - keep * 86400 if keep else 0
+    url_of = {f["title"]: f["url"] for sec in CFG["sections"] for f in sec["feeds"]}
+    old_feeds = prev.get("feeds", {})
+    new_feeds = {}
+    merged_sections = []
+    for name, feeds in sections:
+        merged = []
+        for title, items in feeds:
+            url = url_of.get(title, title)
+            old = {it["key"]: it for it in old_feeds.get(url, {}).get("items", [])}
+            out = {}
+            for i in items:  # everything the feed lists now is always kept
+                key = i["link"] or i["title"]
+                ts = int(i["ts"].timestamp()) if i["ts"] else None
+                seen = old[key]["seen"] if key in old else now
+                out[key] = {"key": key, "title": i["title"], "link": i["link"], "summary": i["summary"], "ts": ts, "seen": seen}
+            for key, it in old.items():  # older items the feed no longer lists, within archive_days
+                if key not in out and _when(it) >= cutoff:
+                    out[key] = it
+            rows = sorted(out.values(), key=_when, reverse=True)
+            new_feeds[url] = {"title": title, "section": name, "items": rows}
+            merged.append((title, [{"title": r["title"], "link": r["link"], "summary": r["summary"],
+                                    "ts": dt.datetime.fromtimestamp(r["ts"], TZ) if r["ts"] else None}
+                                   for r in rows]))
+        merged_sections.append((name, merged))
+
+    # Hacker News: every story that reached the top list, with its latest points/comments
+    old_hn = {it["id"]: it for it in prev.get("hn", [])}
+    hn_out = {}
+    for s in hn:
+        rec = {k: s.get(k) for k in ("id", "title", "url", "domain", "points", "ncomments", "by", "time", "hn_url")}
+        rec["seen"] = old_hn[s["id"]]["seen"] if s["id"] in old_hn else now
+        hn_out[s["id"]] = rec
+    for sid, it in old_hn.items():
+        if sid not in hn_out and (it.get("time") or it["seen"]) >= cutoff:
+            hn_out[sid] = it
+    hn_rows = sorted(hn_out.values(), key=lambda r: r.get("time") or r["seen"], reverse=True)
+
+    archive = {"v": 1, "updated": now, "keep_days": keep, "feeds": new_feeds, "hn": hn_rows}
+    log("archive: %d news items, %d HN stories (keep %s days)"
+        % (sum(len(f["items"]) for f in new_feeds.values()), len(hn_rows), keep or "all"))
+    return merged_sections, hn_rows, archive
+
+
+def rss_doc(title, link, desc, self_url, entries):
+    """RSS 2.0. entries: (title, link, guid, epoch, description)."""
+    items = "".join(
+        "<item><title>%s</title><link>%s</link><guid isPermaLink='false'>%s</guid><pubDate>%s</pubDate>"
+        "<description>%s</description></item>"
+        % (esc(t), esc(l), esc(g), email.utils.formatdate(ts, usegmt=True), esc(d)) for t, l, g, ts, d in entries)
+    return ("<?xml version='1.0' encoding='utf-8'?>\n"
+            "<rss version='2.0' xmlns:atom='http://www.w3.org/2005/Atom'><channel>"
+            "<title>%s</title><link>%s</link><description>%s</description>"
+            "<atom:link href='%s' rel='self' type='application/rss+xml'/>"
+            "<lastBuildDate>%s</lastBuildDate>%s</channel></rss>\n"
+            % (esc(title), esc(link), esc(desc), esc(self_url), email.utils.formatdate(NOW.timestamp(), usegmt=True), items))
+
+
+def write_archive_feeds(archive):
+    """feeds/<slug>.xml per source + feeds/hacker-news.xml, and feeds-archive.opml pointing at them."""
+    base = CFG["site_url"]
+    keep = archive["keep_days"]
+    span = "the last %d days" % keep if keep else "everything seen"
+    fdir = OUT / "feeds"
+    fdir.mkdir(exist_ok=True)
+    slugs = feed_slugs()
+    outl = []
+    hn_url = "%s/feeds/hacker-news.xml" % base
+    (fdir / "hacker-news.xml").write_text(rss_doc(
+        "Hacker News top stories", "https://news.ycombinator.com/",
+        "Every story that reached the HN top %d in %s (eink-hub archive)." % (CFG["hn_stories"], span), hn_url,
+        [(s["title"], s.get("url") or s["hn_url"], "hn-%d" % s["id"], s.get("time") or s["seen"],
+          "%s points · %s comments · %s\nDiscussion: %s" % (s.get("points", 0), s.get("ncomments", 0), s.get("domain") or "",
+                                                           s["hn_url"])) for s in archive["hn"]]), encoding="utf-8")
+    outl.append("<outline text='Hacker News' title='Hacker News'><outline type='rss' text='Hacker News top stories' "
+                "title='Hacker News top stories' xmlUrl='%s' htmlUrl='https://news.ycombinator.com/'/></outline>" % esc(hn_url))
+    for sec in CFG["sections"]:
+        inner = []
+        for f in sec["feeds"]:
+            a = archive["feeds"].get(f["url"], {"items": []})
+            furl = "%s/feeds/%s.xml" % (base, slugs[f["url"]])
+            (fdir / ("%s.xml" % slugs[f["url"]])).write_text(rss_doc(
+                f["title"], f["url"], "%s: everything it listed in %s (eink-hub archive)." % (f["title"], span), furl,
+                [(r["title"], r["link"], r["key"], r["ts"] or r["seen"], r["summary"]) for r in a["items"]]), encoding="utf-8")
+            inner.append("<outline type='rss' text='%s' title='%s' xmlUrl='%s'/>" % (esc(f["title"]), esc(f["title"]), esc(furl)))
+        outl.append("<outline text='%s' title='%s'>%s</outline>" % (esc(sec["name"]), esc(sec["name"]), "".join(inner)))
+    (OUT / "feeds-archive.opml").write_text(
+        "<?xml version='1.0' encoding='utf-8'?>\n<opml version='2.0'><head><title>eink-hub archive feeds (%s)</title></head>"
+        "<body>%s</body></opml>\n" % (esc(span), "".join(outl)), encoding="utf-8")
+    (OUT / "archive.json").write_text(json.dumps(archive, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+
 # ----------------------------------------------------------------- main
 def main():
     OUT.mkdir(exist_ok=True)
     (OUT / ".nojekyll").write_text("")
+    prev_archive = load_archive()  # first, so a failure stops before anything is built
     with cf.ThreadPoolExecutor(3) as ex:
         f_hn = ex.submit(fetch_hn)
         f_sec = ex.submit(fetch_sections)
@@ -649,6 +806,8 @@ def main():
     paper_cut = NOW - dt.timedelta(hours=CFG["feed_max_age_hours"])
     paper = [(name, [(t, [i for i in items if i["ts"] is None or i["ts"] >= paper_cut][: CFG["feed_item_limit"]])
                      for t, items in feeds]) for name, feeds in sections]
+    # app, website and archive feeds: everything the feeds list now + what the archive kept
+    full, _hn_archive, archive = merge_archive(sections, hn, prev_archive)
     title = build_epub(OUT / "daily" / EPUB_NAME, hn, paper)
     (OUT / "daily" / "latest.json").write_text(json.dumps({
         "date": TODAY.isoformat(), "file": EPUB_NAME, "title": title,
@@ -656,10 +815,11 @@ def main():
     }, indent=1), encoding="utf-8")
     (OUT / "index.html").write_text(render_dashboard(g, hn, paper, errors), encoding="utf-8")
     shutil.copyfile(ROOT / "web" / "hub.js", OUT / "hub.js")
-    (OUT / "data.json").write_text(json.dumps(build_data(g, hn, sections, errors), ensure_ascii=False,
+    (OUT / "data.json").write_text(json.dumps(build_data(g, hn, full, errors), ensure_ascii=False,
                                               separators=(",", ":")), encoding="utf-8")
     (OUT / "opds.xml").write_text(build_opds(title), encoding="utf-8")
     (OUT / "feeds.opml").write_text(build_opml(), encoding="utf-8")
+    write_archive_feeds(archive)
     (OUT / "feed_config.lua").write_text(build_feed_config(), encoding="utf-8")
     log("wrote", OUT)
 

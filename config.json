@@ -10,6 +10,7 @@
   "feed_max_age_hours": 36,
   "app_feed_item_limit": 0,
   "app_feed_max_age_hours": 0,
+  "archive_days": 30,
   "sections": [
     {
       "name": "Tech",
