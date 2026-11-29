@@ -17,6 +17,7 @@ import calendar
 import concurrent.futures as cf
 import datetime as dt
 import email.utils
+import hashlib
 import html
 import json
 import os
@@ -737,6 +738,13 @@ def merge_archive(sections, hn, prev):
     return merged_sections, hn_rows, archive
 
 
+def archive_guid(key):
+    """Own guid per archived item: readers such as Capy use the guid as the article's ID, so reusing the
+    original link would merge an archive copy with the same article from the original feed (and some
+    links carry '#fragments' that readers handle badly). A hash is stable, unique and plain."""
+    return "eink-hub:" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:24]
+
+
 def rss_doc(title, link, desc, self_url, entries):
     """RSS 2.0. entries: (title, link, guid, epoch, description)."""
     items = "".join(
@@ -764,7 +772,7 @@ def write_archive_feeds(archive):
     (fdir / "hacker-news.xml").write_text(rss_doc(
         "Hacker News top stories", "https://news.ycombinator.com/",
         "Every story that reached the HN top %d in %s (eink-hub archive)." % (CFG["hn_stories"], span), hn_url,
-        [(s["title"], s.get("url") or s["hn_url"], "hn-%d" % s["id"], s.get("time") or s["seen"],
+        [(s["title"], s.get("url") or s["hn_url"], "eink-hub:hn-%d" % s["id"], s.get("time") or s["seen"],
           "%s points · %s comments · %s\nDiscussion: %s" % (s.get("points", 0), s.get("ncomments", 0), s.get("domain") or "",
                                                            s["hn_url"])) for s in archive["hn"]]), encoding="utf-8")
     outl.append("<outline text='Hacker News' title='Hacker News'><outline type='rss' text='Hacker News top stories' "
@@ -776,7 +784,7 @@ def write_archive_feeds(archive):
             furl = "%s/feeds/%s.xml" % (base, slugs[f["url"]])
             (fdir / ("%s.xml" % slugs[f["url"]])).write_text(rss_doc(
                 f["title"], f["url"], "%s: everything it listed in %s (eink-hub archive)." % (f["title"], span), furl,
-                [(r["title"], r["link"], r["key"], r["ts"] or r["seen"], r["summary"]) for r in a["items"]]), encoding="utf-8")
+                [(r["title"], r["link"], archive_guid(r["key"]), r["ts"] or r["seen"], r["summary"]) for r in a["items"]]), encoding="utf-8")
             inner.append("<outline type='rss' text='%s' title='%s' xmlUrl='%s'/>" % (esc(f["title"]), esc(f["title"]), esc(furl)))
         outl.append("<outline text='%s' title='%s'>%s</outline>" % (esc(sec["name"]), esc(sec["name"]), "".join(inner)))
     (OUT / "feeds-archive.opml").write_text(
