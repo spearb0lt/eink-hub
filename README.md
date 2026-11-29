@@ -27,6 +27,24 @@ A native Kotlin app (no third-party libraries, ~55 KB APK, Android 8+) that show
 - E-ink friendly: black on white, no animations or ripples, Page up/down buttons, no smooth scrolling.
 - **Paper** launches KOReader, where the `dailypaper` plugin fetches today's EPUB.
 
+### Hacker News and News (app 1.5)
+
+- **HN, the same lists as the website:**
+  - Top, New, Best, Ask, Show and Jobs come from the official HN API (Top and New have 500 stories, Best 200).
+  - Stories load 30 at a time with **Load more**, down to the end of the list.
+- **HN search covers all of Hacker News**, with *Most relevant* or *Newest first*. It uses Algolia's HN Search API with exact matching (`typoTolerance=false`).
+- **Full threads:** opening a story loads **every comment**, nested, from `hn.algolia.com/api/v1/items/<id>`. The thread is saved, and the app keeps the last 150 threads you opened.
+- **HN offline:**
+  - Lists you loaded and threads you opened stay readable.
+  - Search then covers only the stories saved on the reader, and the screen says so.
+  - Without a saved list, Top falls back to the 20 stories in `data.json`.
+- **News:**
+  - `data.json` now carries every item each feed published in the last 7 days (up to 100 per feed; `app_feed_item_limit`, `app_feed_max_age_hours`). The Daily Paper and the web dashboard still use the 36 h / 8-per-feed digest.
+  - In the app, pick a category (All, Tech, AI & Research, World, India) and items per source (5, 10, 25 or All).
+  - Tap a source name to show only that source.
+  - Search covers titles and summaries. It works offline because it searches the saved copy.
+  - A feed can't give more than its publisher lists: The Verge and NPR publish only their latest 10.
+
 ### Weather (app 1.2)
 
 The **Weather** tab gets its data directly from [Open-Meteo](https://open-meteo.com) on the device. It needs no API key, no account and no Google services.

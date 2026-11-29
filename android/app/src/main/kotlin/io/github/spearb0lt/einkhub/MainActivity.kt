@@ -15,8 +15,10 @@ import android.provider.Settings
 import android.os.Handler
 import android.os.Looper
 import android.content.ComponentName
+import android.text.Html
 import android.text.InputType
 import android.text.TextUtils
+import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -53,6 +55,30 @@ class MainActivity : Activity() {
     private var inDetail = false
     private val tabScroll = IntArray(4)
     private val handler = Handler(Looper.getMainLooper())
+
+    // Hacker News tab (live lists, search, full threads; see HackerNews.kt)
+    private var hnKind = "top"
+    private var hnList: HnList? = null
+    private var hnLoading = false
+    private var hnError: String? = null
+    private var hnAttempt = HashMap<String, Long>()
+    private var hnQuery = ""
+    private var hnByDate = false
+    private val hnResults = ArrayList<HnStory>()
+    private var hnPage = 0
+    private var hnPages = 0
+    private var hnHits = 0
+    private var hnOfflineSearch = false
+    private var hnThreadId = 0L
+    private var hnThreadShown = 80
+    private var hnThreadLoading = 0L
+
+    // News tab: category ("" = all), max items per source (0 = all), search, one source only
+    private val ui by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
+    private var newsCat = ""
+    private var newsLimit = 10
+    private var newsQuery = ""
+    private var newsSource = ""
     private val dp get() = resources.displayMetrics.density
 
     /** While the app is on screen, refresh every 30 minutes (like the web dashboard did). */
@@ -81,6 +107,9 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         // "tab4": tab indexes changed when Weather became the first tab
         tab = getPreferences(MODE_PRIVATE).getInt("tab4", 0).coerceIn(0, 3)
+        hnKind = ui.getString("hnKind", "top") ?: "top"
+        newsCat = ui.getString("newsCat", "") ?: ""
+        newsLimit = ui.getInt("newsLimit", 10)
         buildChrome()
         RefreshJob.schedule(this)
         hub = Store.load(this)
@@ -141,6 +170,9 @@ class MainActivity : Activity() {
             if (!Sync.isRunning) Sync.startAsync(this)
             started = true
         }
+        // the HN tab's live list is separate from data.json; Refresh reloads it too
+        // (on reconnect / the 30-min tick a re-render lets the HN list reload itself if it's stale)
+        if (tab == 2 && !inDetail && hnQuery.isEmpty()) { if (force) hnLoad(force = true) else rerenderHn() }
         updateStatus(syncing = started)
     }
 
@@ -372,36 +404,289 @@ class MainActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------------------ Hacker News
+
+    /** Same lists as news.ycombinator.com, loaded 30 at a time, plus search over all of HN. */
     private fun renderHn(h: Hub) {
-        heading("Hacker News · top ${h.hn.size}")
-        h.hn.forEachIndexed { i, s ->
-            val box = vbox()
-            box.addView(tv("${i + 1}. ${s.title}", 18f, serif = true))
-            box.addView(tv(hnMeta(s), 13f))
-            box.setOnClickListener { openStory(s) }
-            add(box)
-            add(rule(1))
+        val kinds = HackerNews.KINDS
+        val sel = if (hnQuery.isEmpty()) kinds.indexOfFirst { it.first == hnKind } else -1
+        kinds.chunked(3).forEachIndexed { r, row ->
+            add(choices(row.mapIndexed { j, (_, label) -> label to r * 3 + j }, sel) { i ->
+                hnKind = kinds[i].first
+                hnQuery = ""
+                hnError = null
+                hnList = HackerNews.cachedList(this, hnKind)
+                ui.edit().putString("hnKind", hnKind).apply()
+                tabScroll[2] = 0
+                renderList()
+            }, top = if (r == 0) 4 else 6)
+        }
+        add(searchBar(hnQuery, "Search all of Hacker News") { q -> hnSearch(q) }, top = 8)
+        if (hnQuery.isNotEmpty()) renderHnSearch(h) else renderHnList(h)
+    }
+
+    private fun renderHnList(h: Hub) {
+        val label = HackerNews.KINDS.first { it.first == hnKind }.second
+        val list = hnList?.takeIf { it.kind == hnKind } ?: HackerNews.cachedList(this, hnKind)?.also { hnList = it }
+        val online = Sync.isOnline(this)
+        // auto-load: no list yet or older than 10 min, at most one attempt a minute
+        val now = System.currentTimeMillis()
+        if (online && !hnLoading && (list == null || now - list.fetchedAt > 10 * 60 * 1000L) &&
+            now - (hnAttempt[hnKind] ?: 0) > 60_000) handler.post { hnLoad(force = false) }
+
+        if (list == null) {
+            val note = when {
+                hnLoading -> "Loading $label stories…"
+                !online -> "$label stories aren't saved yet. Connect to Wi-Fi once and they stay readable offline."
+                hnError != null -> "Couldn't load: $hnError"
+                else -> "Loading $label stories…"
+            }
+            add(tv(note, 14f), top = 10)
+            if (hnKind == "top" && h.hn.isNotEmpty()) {
+                heading("Saved by the last build · top ${h.hn.size}")
+                h.hn.forEachIndexed { i, s -> storyRow(i + 1, s.toHn(), s.comments) }
+            }
+            return
+        }
+        val status = StringBuilder("$label · ${list.items.size} of ${list.ids.size} loaded · list from ${clock(list.fetchedAt)}")
+        if (hnLoading) status.append(" · updating…") else if (!online) status.append(" · offline, saved copy")
+        else if (hnError != null) status.append(" · update failed: $hnError")
+        add(tv(status, 12.5f), top = 8)
+        val baseline = h.hn.associateBy { it.id }
+        list.items.forEachIndexed { i, s -> storyRow(i + 1, s, baseline[s.id]?.comments ?: emptyList()) }
+        val left = list.ids.size - list.items.size
+        if (left > 0) {
+            val text = when {
+                hnLoading -> "Loading…"
+                !online -> "$left more need Wi-Fi"
+                else -> "Load ${minOf(HackerNews.PAGE, left)} more ($left left)"
+            }
+            add(button(text) { if (!hnLoading && Sync.isOnline(this)) hnLoadMore() }, top = 10, h = px(46))
+        } else if (list.ids.isNotEmpty()) {
+            add(tv("End of the list (${list.ids.size} stories, the same as the website).", 12.5f), top = 10)
         }
     }
 
+    private fun renderHnSearch(h: Hub) {
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(tv("“$hnQuery”", 17f, bold = true, serif = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        head.addView(button("Clear") { hnQuery = ""; renderList() }, LinearLayout.LayoutParams(WRAP_CONTENT, px(40)))
+        add(head, top = 8)
+        if (!hnOfflineSearch) {
+            add(choices(listOf("Most relevant" to 0, "Newest first" to 1), if (hnByDate) 1 else 0) { i ->
+                hnByDate = i == 1
+                hnSearch(hnQuery)
+            }, top = 6)
+        }
+        val note = when {
+            hnLoading && hnResults.isEmpty() -> "Searching…"
+            hnOfflineSearch -> "Offline: searched only stories saved on this reader. ${hnResults.size} match(es)."
+            hnError != null && hnResults.isEmpty() -> "Search failed: $hnError"
+            else -> "$hnHits stories on Hacker News match · showing ${hnResults.size}"
+        }
+        add(tv(note, 12.5f), top = 6)
+        hnResults.forEachIndexed { i, s -> storyRow(i + 1, s, emptyList()) }
+        if (!hnOfflineSearch && hnResults.isNotEmpty() && hnPage + 1 < hnPages) {
+            add(button(if (hnLoading) "Loading…" else "Load 30 more results") { if (!hnLoading) hnSearchMore() }, top = 10, h = px(46))
+        }
+    }
+
+    private fun storyRow(rank: Int, s: HnStory, savedComments: List<Comment>) {
+        val box = vbox()
+        box.addView(tv("$rank. ${s.title}", 18f, serif = true))
+        box.addView(tv(hnStoryMeta(s), 13f))
+        box.setOnClickListener { openHnStory(s, savedComments) }
+        add(box)
+        add(rule(1))
+    }
+
+    private fun hnStoryMeta(s: HnStory) = listOfNotNull(
+        "${s.points} points", "${s.comments} comments", s.domain.ifEmpty { null },
+        s.time.takeIf { it > 0 }?.let { storyAge(it * 1000) }, s.by.ifEmpty { null }?.let { "by $it" },
+    ).joinToString(" · ")
+
+    /** "3 h ago" for recent stories, a date for old ones (search reaches back to 2007). */
+    private fun storyAge(ms: Long): String =
+        if (System.currentTimeMillis() - ms < 30L * 24 * 3600 * 1000) ago(ms)
+        else SimpleDateFormat("d MMM yyyy", Locale.US).format(Date(ms))
+
+    /** Run [work] off the main thread and hand the result back on it (survives onPause's handler purge). */
+    private fun <T> bg(work: () -> T, done: (Result<T>) -> Unit) {
+        Thread { val r = runCatching(work); runOnUiThread { if (!isFinishing) done(r) } }.start()
+    }
+
+    private fun rerenderHn() {
+        if (tab == 2 && !inDetail) {
+            tabScroll[2] = scroll.scrollY
+            renderList(keepScroll = true)
+        }
+    }
+
+    private fun hnLoad(force: Boolean) {
+        if (hnLoading || (!force && !Sync.isOnline(this))) return
+        val kind = hnKind
+        hnLoading = true
+        hnAttempt[kind] = System.currentTimeMillis()
+        bg({ HackerNews.loadList(applicationContext, kind) }) { r ->
+            hnLoading = false
+            r.onSuccess { if (it.kind == hnKind) hnList = it; hnError = null }
+                .onFailure { hnError = it.message ?: it.javaClass.simpleName }
+            rerenderHn()
+        }
+        rerenderHn()
+    }
+
+    private fun hnLoadMore() {
+        val l = hnList ?: return
+        hnLoading = true
+        bg({ HackerNews.loadMore(applicationContext, l) }) { r ->
+            hnLoading = false
+            r.onSuccess { if (it.kind == hnKind) hnList = it; hnError = null }
+                .onFailure { hnError = it.message ?: it.javaClass.simpleName }
+            rerenderHn()
+        }
+        rerenderHn()
+    }
+
+    private fun hnSearch(q: String) {
+        hnQuery = q.trim()
+        hnResults.clear()
+        hnPage = 0
+        hnPages = 0
+        hnHits = 0
+        hnError = null
+        tabScroll[2] = 0
+        if (hnQuery.isEmpty()) { renderList(); return }
+        hnOfflineSearch = !Sync.isOnline(this)
+        if (hnOfflineSearch) {
+            hnResults.addAll(HackerNews.searchSaved(this, hnQuery, hub?.hn?.map { it.toHn() } ?: emptyList()))
+            renderList()
+            return
+        }
+        hnLoading = true
+        val (query, byDate) = hnQuery to hnByDate
+        bg({ HackerNews.search(query, byDate, 0) }) { r ->
+            hnLoading = false
+            if (query != hnQuery || byDate != hnByDate) return@bg
+            r.onSuccess { hnResults.addAll(it.hits); hnPages = it.nbPages; hnHits = it.nbHits }
+                .onFailure { hnError = it.message ?: it.javaClass.simpleName }
+            rerenderHn()
+        }
+        renderList()
+    }
+
+    private fun hnSearchMore() {
+        hnLoading = true
+        val (query, byDate, page) = Triple(hnQuery, hnByDate, hnPage + 1)
+        bg({ HackerNews.search(query, byDate, page) }) { r ->
+            hnLoading = false
+            if (query != hnQuery || byDate != hnByDate) return@bg
+            r.onSuccess { hnResults.addAll(it.hits); hnPage = page; hnPages = it.nbPages }
+                .onFailure { hnError = it.message ?: it.javaClass.simpleName }
+            rerenderHn()
+        }
+        rerenderHn()
+    }
+
+    // ------------------------------------------------------------------ News
+
+    /** Category, items per source, one-source view and search, all over the saved copy (works offline). */
     private fun renderNews(h: Hub) {
-        for (sec in h.sections) {
-            if (sec.feeds.all { it.items.isEmpty() }) continue
-            heading(sec.name)
-            for (f in sec.feeds) {
-                if (f.items.isEmpty()) continue
-                add(tv(f.title, 14f, bold = true), top = 8)
-                for (item in f.items) {
-                    val box = vbox()
-                    box.addView(tv(item.title, 17f, serif = true))
-                    item.ts?.let { box.addView(tv(ago(it * 1000), 12.5f)) }
-                    box.setOnClickListener { openItem(f.title, item) }
-                    add(box)
-                    add(rule(1))
-                }
+        val cats = listOf("All") + h.sections.map { it.name }
+        val selCat = if (newsCat.isEmpty()) 0 else cats.indexOf(newsCat).coerceAtLeast(0)
+        cats.chunked(3).forEachIndexed { r, row ->
+            add(choices(row.mapIndexed { j, n -> n to r * 3 + j }, selCat) { i ->
+                newsCat = if (i == 0) "" else cats[i]
+                newsSource = ""
+                ui.edit().putString("newsCat", newsCat).apply()
+                renderList()
+            }, top = if (r == 0) 4 else 6)
+        }
+        val lim = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        lim.addView(tv("Per source", 13f, bold = true), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = px(8) })
+        lim.addView(choices(listOf("5" to 5, "10" to 10, "25" to 25, "All" to 0), newsLimit) { v ->
+            newsLimit = v
+            ui.edit().putInt("newsLimit", v).apply()
+            tabScroll[3] = scroll.scrollY
+            renderList(keepScroll = true)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        add(lim, top = 6)
+        add(searchBar(newsQuery, "Search saved news") { q -> newsQuery = q.trim(); renderList() }, top = 8)
+
+        val secs = h.sections.filter { newsCat.isEmpty() || it.name == newsCat }
+        val feeds = secs.flatMap { s -> s.feeds.map { s to it } }.filter { newsSource.isEmpty() || it.second.title == newsSource }
+        val where = (if (newsSource.isNotEmpty()) newsSource else newsCat.ifEmpty { "all categories" })
+
+        if (newsSource.isNotEmpty() || newsQuery.isNotEmpty()) {
+            val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            val what = if (newsQuery.isNotEmpty()) "“$newsQuery” in $where" else "Only $newsSource"
+            head.addView(tv(what, 16f, bold = true, serif = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            head.addView(button("Show all") { newsQuery = ""; newsSource = ""; renderList() }, LinearLayout.LayoutParams(WRAP_CONTENT, px(40)))
+            add(head, top = 10)
+        }
+
+        if (newsQuery.isNotEmpty()) {
+            val terms = newsQuery.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val hits = feeds.flatMap { (_, f) -> f.items.map { f.title to it } }.filter { (_, it) ->
+                val hay = (it.title + " " + it.summary).lowercase(Locale.ROOT)
+                terms.all { t -> t in hay }
+            }.sortedByDescending { it.second.ts ?: 0 }
+            add(tv("${hits.size} match(es), newest first.", 12.5f), top = 4)
+            for ((src, item) in hits) newsRow(src, item, showSource = true)
+            return
+        }
+
+        var lastSec = ""
+        for ((sec, f) in feeds) {
+            if (f.items.isEmpty()) continue
+            if (sec.name != lastSec) { heading(sec.name); lastSec = sec.name }
+            val shown = if (newsLimit == 0 || newsSource.isNotEmpty()) f.items else f.items.take(newsLimit)
+            add(tv("${f.title} · ${f.items.size}", 14f, bold = true).apply {
+                setPadding(0, px(6), 0, px(6))
+                setOnClickListener { newsSource = if (newsSource == f.title) "" else f.title; renderList() }
+            }, top = 6)
+            for (item in shown) newsRow(f.title, item, showSource = false)
+            if (shown.size < f.items.size) {
+                add(button("All ${f.items.size} from ${f.title}") { newsSource = f.title; renderList() }, top = 6, h = px(42))
             }
         }
-        if (h.errors.isNotEmpty()) add(tv("Feeds that failed in the last build: " + h.errors.joinToString("; "), 12f), top = 12)
+        add(tv("Tap a source name to show only that source. Each feed lists only what its publisher currently publishes (up to 7 days).", 12f), top = 12)
+        if (h.errors.isNotEmpty()) add(tv("Feeds that failed in the last build: " + h.errors.joinToString("; "), 12f), top = 8)
+    }
+
+    private fun newsRow(source: String, item: Item, showSource: Boolean) {
+        val box = vbox()
+        box.addView(tv(item.title, 17f, serif = true))
+        val meta = listOfNotNull(source.takeIf { showSource }, item.ts?.let { ago(it * 1000) }).joinToString(" · ")
+        if (meta.isNotEmpty()) box.addView(tv(meta, 12.5f))
+        box.setOnClickListener { openItem(source, item) }
+        add(box)
+        add(rule(1))
+    }
+
+    /** Text box + Search button; the keyboard's search key works too. */
+    private fun searchBar(initial: String, hint: String, onSearch: (String) -> Unit): View {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val field = EditText(this).apply {
+            setText(initial)
+            this.hint = hint
+            textSize = 16f
+            setTextColor(Color.BLACK)
+            setHintTextColor(0xFF555555.toInt())
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            background = box(Color.WHITE)
+            setPadding(px(10), 0, px(10), 0)
+        }
+        fun go() {
+            getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(field.windowToken, 0)
+            onSearch(field.text.toString())
+        }
+        field.setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_SEARCH) { go(); true } else false }
+        row.addView(field, LinearLayout.LayoutParams(0, px(44), 1f).apply { marginEnd = px(6) })
+        row.addView(button("Search") { go() }, LinearLayout.LayoutParams(WRAP_CONTENT, px(44)))
+        return row
     }
 
     // ------------------------------------------------------------------ weather
@@ -926,21 +1211,79 @@ class MainActivity : Activity() {
         onBackPressed()
     }
 
-    private fun openStory(s: Story) = showDetail {
+    /**
+     * A story with its whole discussion. Online: every comment (nested), saved for offline.
+     * Offline: the saved thread if it was opened before, else the build's top comments.
+     */
+    private fun openHnStory(s: HnStory, savedComments: List<Comment>, keep: Boolean = false): Unit = showDetail(keep) {
+        if (hnThreadId != s.id) hnThreadShown = 80
+        hnThreadId = s.id
         add(tv(s.title, 22f, bold = true, serif = true), top = 10)
-        add(tv(hnMeta(s) + if (s.by.isNotEmpty()) " · by ${s.by}" else "", 13f), top = 4)
-        paragraphs(s.text)
+        add(tv(hnStoryMeta(s), 13f), top = 4)
+        if (s.text.isNotBlank()) add(htmlText(s.text, 17f), top = 8)
         val row = LinearLayout(this)
-        row.addView(button("Open link") { open(s.url) }, LinearLayout.LayoutParams(0, px(44), 1f).apply { marginEnd = px(6) })
-        row.addView(button("HN discussion") { open(s.hnUrl) }, LinearLayout.LayoutParams(0, px(44), 1f))
+        if (s.url.isNotEmpty()) row.addView(button("Open link") { open(s.url) }, LinearLayout.LayoutParams(0, px(44), 1f).apply { marginEnd = px(6) })
+        row.addView(button("On news.ycombinator.com") { open(s.hnUrl) }, LinearLayout.LayoutParams(0, px(44), 1f))
         add(row, top = 10)
-        heading("Top comments (saved for offline)")
-        if (s.comments.isEmpty()) add(tv("No comments were saved for this story.", 15f), top = 4)
-        for (c in s.comments) {
-            add(tv(c.by, 14f, bold = true), top = 10)
-            paragraphs(c.text, size = 16f)
-            add(rule(1), top = 8)
+
+        val t = HackerNews.cachedThread(this, s.id)
+        val online = Sync.isOnline(this)
+        val stale = t == null || System.currentTimeMillis() - t.fetchedAt > 30 * 60 * 1000L
+        if (online && stale && hnThreadLoading != s.id && s.id > 0) {
+            hnThreadLoading = s.id
+            bg({ HackerNews.loadThread(applicationContext, s.id) }) { r ->
+                hnThreadLoading = 0
+                if (inDetail && hnThreadId == s.id) {
+                    r.onFailure { toast("Couldn't load comments: ${it.message}") }
+                    openHnStory(s, savedComments, keep = true)
+                }
+            }
         }
+        if (t != null) {
+            heading("All ${t.comments.size} comments")
+            val upd = if (hnThreadLoading == s.id) " · updating…" else ""
+            add(tv("Saved ${clock(t.fetchedAt)} (${ago(t.fetchedAt)}), readable offline$upd", 12.5f), top = 2)
+            if (t.comments.isEmpty()) add(tv("No comments yet.", 15f), top = 6)
+            t.comments.take(hnThreadShown).forEach { comment(it) }
+            val left = t.comments.size - hnThreadShown
+            if (left > 0) add(button("Show ${minOf(80, left)} more comments ($left left)") {
+                hnThreadShown += 80
+                openHnStory(s, savedComments, keep = true)
+            }, top = 10, h = px(46))
+        } else if (hnThreadLoading == s.id) {
+            heading("Comments")
+            add(tv("Loading all ${s.comments} comments…", 15f), top = 6)
+        } else {
+            heading("Comments")
+            if (savedComments.isNotEmpty()) {
+                add(tv("Offline: the top ${savedComments.size} comments saved by the last build. Open this story once with Wi-Fi to save the full thread.", 13f), top = 4)
+                savedComments.forEach { c -> comment(HnComment(c.by, 0, TextUtils.htmlEncode(c.text).replace("\n\n", "<p>"), 0)) }
+            } else {
+                add(tv("This thread isn't saved yet. Open it once with Wi-Fi and it stays readable offline.", 15f), top = 6)
+            }
+        }
+    }
+
+    private fun openStory(s: Story) = openHnStory(s.toHn(), s.comments)
+
+    /** One comment, indented by reply depth with a rule on the left. */
+    private fun comment(c: HnComment) {
+        val row = LinearLayout(this).apply { setPadding(px(minOf(c.depth, 8) * 12), px(10), 0, px(2)) }
+        if (c.depth > 0) row.addView(View(this).apply { setBackgroundColor(Color.BLACK) },
+            LinearLayout.LayoutParams(px(2), MATCH_PARENT).apply { marginEnd = px(8) })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(tv(listOfNotNull(c.by, c.time.takeIf { it > 0 }?.let { ago(it * 1000) }).joinToString(" · "), 13f, bold = true))
+        col.addView(htmlText(c.html, 16f))
+        row.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        add(row)
+    }
+
+    /** HN text is HTML (<p>, <a>, <i>, <code>); links stay tappable. */
+    private fun htmlText(html: String, sp: Float) = tv(
+        Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY).trimEnd(), sp, serif = true,
+    ).apply {
+        movementMethod = LinkMovementMethod.getInstance()
+        setLinkTextColor(Color.BLACK)
     }
 
     private fun openItem(source: String, item: Item) = showDetail {

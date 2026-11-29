@@ -29,6 +29,7 @@ class Comment(val by: String, val text: String)
 class Story(
     val title: String, val url: String, val domain: String, val points: Int, val ncomments: Int,
     val by: String, val time: Long?, val text: String, val comments: List<Comment>, val hnUrl: String,
+    val id: Long = 0,
 )
 
 class Item(val title: String, val link: String, val summary: String, val ts: Long?)
@@ -65,6 +66,7 @@ object Parse {
                         Comment(c.optString("by"), c.optString("text"))
                     },
                     s.optString("hn_url"),
+                    s.optLong("id"),
                 )
             },
             sections = o.optJSONArray("sections").list { i ->
