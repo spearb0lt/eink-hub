@@ -39,7 +39,8 @@ A native Kotlin app (no third-party libraries, ~55 KB APK, Android 8+) that show
   - Search then covers only the stories saved on the reader, and the screen says so.
   - Without a saved list, Top falls back to the 20 stories in `data.json`.
 - **News:**
-  - `data.json` now carries every item each feed published in the last 7 days (up to 100 per feed; `app_feed_item_limit`, `app_feed_max_age_hours`). The Daily Paper and the web dashboard still use the 36 h / 8-per-feed digest.
+  - `data.json` carries **every item each feed currently lists**, with no age limit and no cap (`app_feed_item_limit` and `app_feed_max_age_hours` are `0`; set a number to limit them). That's about 1,100 items and 270 KB, 82 KB gzipped; Hugging Face's feed alone lists its whole archive, about 900 posts. The Daily Paper and the web dashboard still use the 36 h / 8-per-feed digest.
+  - The app defaults to **All** per source. It draws 150 rows at a time with **Show more**, which pages the screen only.
   - In the app, pick a category (All, Tech, AI & Research, World, India) and items per source (5, 10, 25 or All).
   - Tap a source name to show only that source.
   - Search covers titles and summaries. It works offline because it searches the saved copy.

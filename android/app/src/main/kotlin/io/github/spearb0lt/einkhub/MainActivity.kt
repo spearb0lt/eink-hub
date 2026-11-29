@@ -41,6 +41,8 @@ import java.util.Locale
  * online, so it works the same with Wi-Fi off: you see the last data that was fetched, with its
  * age in the status line.
  */
+private const val NEWS_PAGE = 150
+
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var scroll: ScrollView
@@ -76,9 +78,14 @@ class MainActivity : Activity() {
     // News tab: category ("" = all), max items per source (0 = all), search, one source only
     private val ui by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
     private var newsCat = ""
-    private var newsLimit = 10
+    private var newsLimit = 0
     private var newsQuery = ""
     private var newsSource = ""
+    // display paging only (all items are in the data): rows rendered so far / allowed / hidden
+    private var newsShown = NEWS_PAGE
+    private var newsKey = ""
+    private var newsRows = 0
+    private var newsHidden = 0
     private val dp get() = resources.displayMetrics.density
 
     /** While the app is on screen, refresh every 30 minutes (like the web dashboard did). */
@@ -109,7 +116,7 @@ class MainActivity : Activity() {
         tab = getPreferences(MODE_PRIVATE).getInt("tab4", 0).coerceIn(0, 3)
         hnKind = ui.getString("hnKind", "top") ?: "top"
         newsCat = ui.getString("newsCat", "") ?: ""
-        newsLimit = ui.getInt("newsLimit", 10)
+        newsLimit = ui.getInt("newsLimit2", 0)
         buildChrome()
         RefreshJob.schedule(this)
         hub = Store.load(this)
@@ -592,6 +599,10 @@ class MainActivity : Activity() {
 
     /** Category, items per source, one-source view and search, all over the saved copy (works offline). */
     private fun renderNews(h: Hub) {
+        val key = "$newsCat|$newsLimit|$newsQuery|$newsSource"
+        if (key != newsKey) { newsKey = key; newsShown = NEWS_PAGE }
+        newsRows = 0
+        newsHidden = 0
         val cats = listOf("All") + h.sections.map { it.name }
         val selCat = if (newsCat.isEmpty()) 0 else cats.indexOf(newsCat).coerceAtLeast(0)
         cats.chunked(3).forEachIndexed { r, row ->
@@ -606,7 +617,7 @@ class MainActivity : Activity() {
         lim.addView(tv("Per source", 13f, bold = true), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = px(8) })
         lim.addView(choices(listOf("5" to 5, "10" to 10, "25" to 25, "All" to 0), newsLimit) { v ->
             newsLimit = v
-            ui.edit().putInt("newsLimit", v).apply()
+            ui.edit().putInt("newsLimit2", v).apply()
             tabScroll[3] = scroll.scrollY
             renderList(keepScroll = true)
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -633,31 +644,46 @@ class MainActivity : Activity() {
             }.sortedByDescending { it.second.ts ?: 0 }
             add(tv("${hits.size} match(es), newest first.", 12.5f), top = 4)
             for ((src, item) in hits) newsRow(src, item, showSource = true)
+            moreNewsButton()
             return
         }
 
         var lastSec = ""
         for ((sec, f) in feeds) {
             if (f.items.isEmpty()) continue
-            if (sec.name != lastSec) { heading(sec.name); lastSec = sec.name }
             val shown = if (newsLimit == 0 || newsSource.isNotEmpty()) f.items else f.items.take(newsLimit)
+            if (newsRows >= newsShown) { newsHidden += shown.size; continue } // past this page: no empty headers
+            if (sec.name != lastSec) { heading(sec.name); lastSec = sec.name }
             add(tv("${f.title} · ${f.items.size}", 14f, bold = true).apply {
                 setPadding(0, px(6), 0, px(6))
                 setOnClickListener { newsSource = if (newsSource == f.title) "" else f.title; renderList() }
             }, top = 6)
             for (item in shown) newsRow(f.title, item, showSource = false)
-            if (shown.size < f.items.size) {
+            if (shown.size < f.items.size && newsHidden == 0) {
                 add(button("All ${f.items.size} from ${f.title}") { newsSource = f.title; renderList() }, top = 6, h = px(42))
             }
         }
-        add(tv("Tap a source name to show only that source. Each feed lists only what its publisher currently publishes (up to 7 days).", 12f), top = 12)
+        moreNewsButton()
+        add(tv("Tap a source name to show only that source. Every item each feed currently lists is saved; a feed can't give more than its publisher lists.", 12f), top = 12)
         if (h.errors.isNotEmpty()) add(tv("Feeds that failed in the last build: " + h.errors.joinToString("; "), 12f), top = 8)
     }
 
+    /** Rows beyond the current page are counted, not drawn: ~1,000 views at once would stall the reader. */
+    private fun moreNewsButton() {
+        if (newsHidden == 0) return
+        add(button("Show ${minOf(NEWS_PAGE, newsHidden)} more ($newsHidden left)") {
+            newsShown += NEWS_PAGE
+            tabScroll[3] = scroll.scrollY
+            renderList(keepScroll = true)
+        }, top = 10, h = px(46))
+    }
+
     private fun newsRow(source: String, item: Item, showSource: Boolean) {
+        if (newsRows >= newsShown) { newsHidden++; return }
+        newsRows++
         val box = vbox()
         box.addView(tv(item.title, 17f, serif = true))
-        val meta = listOfNotNull(source.takeIf { showSource }, item.ts?.let { ago(it * 1000) }).joinToString(" · ")
+        val meta = listOfNotNull(source.takeIf { showSource }, item.ts?.let { storyAge(it * 1000) }).joinToString(" · ")
         if (meta.isNotEmpty()) box.addView(tv(meta, 12.5f))
         box.setOnClickListener { openItem(source, item) }
         add(box)

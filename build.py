@@ -170,8 +170,9 @@ def fetch_feed(feed):
         log("feed", feed["title"], e)
         return feed["title"], [], str(e)
     d = feedparser.parse(raw)
-    # the app gets everything the feed published in the last week; the paper/dashboard take a slice
-    cutoff = time.time() - CFG.get("app_feed_max_age_hours", 168) * 3600
+    # the app gets every item the feed lists (0 = no age limit / no cap); the paper/dashboard take a slice
+    max_age = CFG.get("app_feed_max_age_hours", 0)
+    cutoff = time.time() - max_age * 3600 if max_age else 0
     items = []
     for e in d.entries:
         tt = e.get("published_parsed") or e.get("updated_parsed")
@@ -189,7 +190,7 @@ def fetch_feed(feed):
             "ts": dt.datetime.fromtimestamp(ts, TZ) if ts else None,
             "summary": truncate(html_to_text(body), 900),
         })
-        if len(items) >= CFG.get("app_feed_item_limit", 100):
+        if CFG.get("app_feed_item_limit", 0) and len(items) >= CFG["app_feed_item_limit"]:
             break
     return feed["title"], items, None
 
