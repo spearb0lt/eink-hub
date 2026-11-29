@@ -125,9 +125,37 @@ The output goes to `site/`, which git ignores.
 
 **Option A: the CI-built APK.**
 - `.github/workflows/android.yml` builds on every change under `android/`. It publishes `eink-hub.apk` to the release **`app-latest`**, but only when the repository secrets `EINKHUB_KEYSTORE_B64` (the keystore, base64-encoded) and `EINKHUB_KEYSTORE_PASS` are set. Without them, the APK is debug-signed and only kept as a workflow artifact.
+- Download it from `https://github.com/<user>/eink-hub/releases/download/app-latest/eink-hub.apk`. The reference reader uses `spearb0lt`.
 - Install: `adb install -r eink-hub.apk`.
 
 **Option B: build it yourself.**
+
+0. **Tools on Windows, no admin rights.** This is the exact set used here, all in `%LOCALAPPDATA%\android-build`. Run the commands in Git Bash:
+
+   | Tool | Download | SHA-256 |
+   |---|---|---|
+   | JDK 17 (Eclipse Temurin 17.0.21.1+2, zip) | `https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_windows_hotspot_17.0.21.1_2.zip` | `eafba0944f777abdc74d5aad16049c9b5a1275b6ce99e2939ba9f7f3e6f08c87` |
+   | Android command-line tools | `https://dl.google.com/android/repository/commandlinetools-win-15859902_latest.zip` | `90ae805d20434428bffcb699c290860f19bb5f66a67e6b330067e3de801fb04a` |
+   | Gradle 8.10.2 (only to create the wrapper; the repo already has it) | `https://services.gradle.org/distributions/gradle-8.10.2-bin.zip` | published next to it as `.sha256` |
+
+   ```bash
+   B="$LOCALAPPDATA/android-build"; mkdir -p "$B/dl" && cd "$B/dl"
+   curl -fLo jdk17.zip "<JDK URL>" && curl -fLo cmdtools.zip "<command-line tools URL>"
+   sha256sum jdk17.zip cmdtools.zip                       # compare with the table
+   cd "$B" && unzip -q dl/jdk17.zip -d . && mv jdk-17* jdk17
+   mkdir -p sdk/cmdline-tools && unzip -q dl/cmdtools.zip -d sdk/cmdline-tools && mv sdk/cmdline-tools/cmdline-tools sdk/cmdline-tools/latest
+   ```
+
+   Install SDK platform 35 and build-tools 35.0.0. `sdkmanager.bat` **fails if the path has a space**, for example a user folder named `Jane Doe`. Use the short 8.3 path. To get it, run `cmd /c 'for %I in ("%LOCALAPPDATA%") do @echo %~sI'` in **PowerShell** (not Git Bash), then add `\android-build`:
+
+   ```bash
+   S='C:\Users\JANEDO~1\AppData\Local\android-build'      # your short path
+   export JAVA_HOME="$S\\jdk17"
+   yes | cmd //c "$S\\sdk\\cmdline-tools\\latest\\bin\\sdkmanager.bat --sdk_root=$S\\sdk --licenses" >/dev/null
+   cmd //c "$S\\sdk\\cmdline-tools\\latest\\bin\\sdkmanager.bat --sdk_root=$S\\sdk platforms;android-35 build-tools;35.0.0"
+   ```
+
+   `android/local.properties`, with forward slashes (backslashes need escaping in this file): `sdk.dir=C:/Users/<you>/AppData/Local/android-build/sdk`.
 
 1. Create a signing key once, and **back it up**. Every later build must use the same key, or it won't install over the existing app.
 
@@ -137,12 +165,23 @@ The output goes to `site/`, which git ignores.
 
    The build reads the alias `einkhub` by default. Set `EINKHUB_KEY_ALIAS` to use another one. The key password must equal the store password, because the build uses one password for both.
 
+   The key used here was made non-interactively with a hex password, a PKCS12 store and RSA 3072. A password starting with `-` breaks keytool, which reads it as an option, so use hex.
+
+   ```bash
+   PASS=$(python -c "import secrets;print(secrets.token_hex(20))")
+   printf 'EINKHUB_KEYSTORE_PASS=%s\n' "$PASS" > keystore-password.txt
+   keytool -genkeypair -keystore eink-hub-release.jks -storetype PKCS12 -alias einkhub -keyalg RSA -keysize 3072 \
+     -validity 10000 -storepass "$PASS" -keypass "$PASS" -dname "CN=<you> eink-hub"
+   ```
+
+   Keep `eink-hub-release.jks` and `keystore-password.txt` somewhere private, such as a private repository or a password manager. **Never commit them to this public repository**; `.gitignore` already excludes `*.jks`.
+
 2. Build:
 
    ```bash
    export JAVA_HOME=<path to JDK 17>
    export EINKHUB_KEYSTORE=<path>/eink-hub-release.jks
-   export EINKHUB_KEYSTORE_PASS=<password>
+   export EINKHUB_KEYSTORE_PASS=<password>        # or: export $(cat keystore-password.txt)
    cd android && ./gradlew assembleRelease --no-daemon
    adb install -r app/build/outputs/apk/release/app-release.apk
    ```
