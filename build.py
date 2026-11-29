@@ -20,6 +20,7 @@ import html
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -338,6 +339,28 @@ li{margin:0 0 9px}
 .meta{font:13px sans-serif}
 .src{font:bold 13px sans-serif;margin:10px 0 4px}
 .foot{margin-top:24px;border-top:1px solid #000;padding-top:8px;font:13px sans-serif}
+.seg{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.seg button,.search button,.more,.back{font:bold 14px sans-serif;border:2px solid #000;background:#fff;color:#000;
+   padding:8px 11px;min-height:40px;border-radius:0;-webkit-appearance:none}
+.seg button.on{background:#000;color:#fff}
+.search{display:flex;gap:6px;margin:8px 0}
+.search input{flex:1;min-width:0;font:16px sans-serif;border:2px solid #000;padding:8px;border-radius:0;-webkit-appearance:none}
+.more{display:block;width:100%;margin:12px 0}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lbl{font:bold 13px sans-serif}
+.sec{font:bold 14px sans-serif;letter-spacing:.06em;text-transform:uppercase;border-top:1px solid #000;padding-top:6px;margin:16px 0 4px}
+.srcbtn{display:block;font:bold 13px sans-serif;background:none;border:0;padding:6px 0;margin:6px 0 2px;color:#000;text-decoration:underline}
+.link{font:13px sans-serif;background:none;border:0;padding:0;color:#000;text-decoration:underline}
+details{margin:2px 0 0}
+details summary{font:13px sans-serif;cursor:pointer}
+details p{margin:4px 0;font-size:15px}
+.ttl{font-size:21px;margin:12px 0 6px}
+.body{margin:6px 0}
+.body p{margin:6px 0}
+.body pre{white-space:pre-wrap;font-size:13px}
+.c{border-left:2px solid #000;padding:2px 0 2px 8px;margin:12px 0}
+.c .h{font:bold 13px sans-serif}
+.c .body{font-size:16px}
 """
 
 
@@ -404,6 +427,8 @@ def render_dashboard(g, hn, sections, errors):
         "<li><a href='%s'>%s</a><div class='meta'>%d pts · <a href='%s'>%d comments</a> · %s</div></li>"
         % (esc(s["url"]), esc(s["title"]), s["points"], esc(s["hn_url"]), s["ncomments"], esc(s["domain"]))
         for s in hn[:12])
+    # Static digest = the no-JavaScript fallback. web/hub.js replaces both lists with live HN and
+    # the full news list from data.json (categories, per-source limit, search) when it can.
     sec_html = []
     for name, feeds in sections:
         blocks = []
@@ -415,25 +440,29 @@ def render_dashboard(g, hn, sections, errors):
                 for i in items[:5])
             blocks.append("<div class='src'>%s</div><ul>%s</ul>" % (esc(title), lis))
         if blocks:
-            sec_html.append("<h2>%s</h2>%s" % (esc(name), "".join(blocks)))
+            sec_html.append("<h3 class='sec'>%s</h3>%s" % (esc(name), "".join(blocks)))
     err = ("<p>Feeds that failed this run: %s</p>" % esc("; ".join(errors))) if errors else ""
     return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="1800">
+<noscript><meta http-equiv="refresh" content="1800"></noscript>
 <title>E-ink Hub</title><style>%s</style></head><body>
+<div id="main">
 <div class="top"><h1>%s</h1><span class="small">built %s %s</span></div>
 %s
-<h2>Hacker News</h2><ol>%s</ol>
-%s
+<section id="hn"><h2>Hacker News</h2><div id="hn-app"></div><ol id="hn-static">%s</ol></section>
+<section id="news"><h2>News</h2><div id="news-app"></div><div id="news-static">%s</div></section>
 <div class="foot">
 <p><a href="daily/%s">Today's Daily Paper (EPUB)</a> · <a href="opds.xml">OPDS</a> · <a href="feeds.opml">OPML</a></p>
-%s<p>Page reloads every 30 min while open. Built by GitHub Actions · <a href="https://github.com/%s/eink-hub">source</a></p>
+%s<p>Reloads every 30 min while idle. Built by GitHub Actions · <a href="https://github.com/%s/eink-hub">source</a></p>
 </div>
+</div>
+<div id="thread" style="display:none"></div>
 %s
+<script src="hub.js?v=%d"></script>
 </body></html>""" % (CSS, NOW.strftime("%a %d %b %Y"), NOW.strftime("%H:%M"), TZ_LABEL,
                      render_github(g), hn_items, "".join(sec_html), EPUB_NAME, err,
-                     CFG["github_user"], LIVE_JS % json.dumps(CFG["github_user"]))
+                     CFG["github_user"], LIVE_JS % json.dumps(CFG["github_user"]), int(NOW.timestamp()))
 
 
 # ----------------------------------------------------------------- data.json (Android app)
@@ -626,6 +655,7 @@ def main():
         "url": "%s/daily/%s" % (CFG["site_url"], EPUB_NAME), "built_at": NOW.isoformat(timespec="seconds"),
     }, indent=1), encoding="utf-8")
     (OUT / "index.html").write_text(render_dashboard(g, hn, paper, errors), encoding="utf-8")
+    shutil.copyfile(ROOT / "web" / "hub.js", OUT / "hub.js")
     (OUT / "data.json").write_text(json.dumps(build_data(g, hn, sections, errors), ensure_ascii=False,
                                               separators=(",", ":")), encoding="utf-8")
     (OUT / "opds.xml").write_text(build_opds(title), encoding="utf-8")

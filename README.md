@@ -6,7 +6,7 @@ A morning paper and a GitHub dashboard for a 6" Android e-ink reader (Onyx Boox 
 
 | Output | What it is | Used by |
 |---|---|---|
-| `index.html` | E-ink dashboard: GitHub stats (stars, forks, commits, contributions, streak), a 26-week contribution heatmap, and the status of recently pushed repos (★, forks, open issues/PRs, latest CI result), plus Hacker News and headlines. Star and fork counts refresh live from the GitHub API when the page loads. The page reloads itself every 30 min. | EinkBro, left open on the device |
+| `index.html` | E-ink dashboard: GitHub stats (stars, forks, commits, contributions, streak), a 26-week contribution heatmap, and the status of recently pushed repos (★, forks, open issues/PRs, latest CI result), plus live Hacker News and the full News list (see *Web page* below). Star and fork counts refresh live from the GitHub API when the page loads. The page reloads every 30 min while idle. | EinkBro, left open on the device |
 | `daily/daily-paper-YYYY-MM-DD.epub` | Daily Paper: the top 20 HN stories with their top comments, then every configured feed's items with summaries | KOReader + the `dailypaper` plugin |
 | `daily/latest.json` | Pointer to today's EPUB | `dailypaper.koplugin` |
 | `opds.xml` | OPDS catalog containing today's issue | KOReader → OPDS catalog |
@@ -15,6 +15,23 @@ A morning paper and a GitHub dashboard for a 6" Android e-ink reader (Onyx Boox 
 | `data.json` | Everything above as one JSON file (~70 KB) | The E-ink Hub Android app |
 
 `build.py` uses only the Python standard library plus `feedparser`. It uses only what each RSS feed publishes (title, summary, link); it never scrapes articles.
+
+## Web page (`index.html` + `web/hub.js`)
+
+The page offers the same Hacker News and News features as the app. `build.py` renders a static digest (top 12 HN stories, plus 36 h and up to 5 items per feed). `web/hub.js` replaces it with the live versions when it can. Without JavaScript, or if a request fails, the digest stays.
+
+- **Hacker News:**
+  - Lists: Top, New, Best, Ask, Show and Jobs, live from the official HN API. They load 30 at a time with **Load more**, down to the end of the list.
+  - Search: covers all of HN through Algolia (`typoTolerance=false`, so "rust" doesn't match "Russia"). Sort by *Most relevant* or *Newest first*, and limit to any time, the past day, week, month or year.
+  - Threads: tap *N comments* to open the full nested thread on the page (`#item/<id>`), 200 comments at a time. The browser's Back returns to the list where you left it.
+  - Safety: HN's comment HTML is copied through an inert document. Only text, paragraphs, italics, bold, code and http(s) links are kept; scripts, event handlers, images and frames are dropped.
+- **News:** every item in `data.json`.
+  - Filters: category (All or a section), items per source (5, 10, 25 or All; the default is All), and search over titles and summaries. Search shows every match.
+  - Sources: tap a source name to show only that source.
+  - Summaries open in place.
+  - Paging: 150 rows at a time with **Show more**.
+- **Remembered choices:** the HN list, sort, date range, news category and per-source limit are kept in the browser's local storage.
+- **Reloading:** every 30 minutes, only while you're idle (no input for 10 minutes). It never reloads during a thread or a search. Without JavaScript, a `<noscript>` meta refresh reloads every 30 minutes.
 
 ## Android app (`android/`)
 
